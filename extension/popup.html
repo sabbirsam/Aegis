@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aegis Shield</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="popup">
+  <div class="brand"><img src="icons/32.png" alt="" width="20" height="20"><span>Aegis Shield</span></div>
+  <div id="state" class="note" role="status">Checking…</div>
+  <section id="site" hidden>
+    <h2>This site</h2>
+    <p id="siteHost" class="url"></p>
+    <p id="siteState" class="muted"></p>
+    <div class="row" id="siteActions"></div>
+  </section>
+  <section id="downloads" hidden><h2>Downloads to review</h2><ul id="list"></ul></section>
+  <div class="row"><button id="options" type="button">Settings</button></div>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

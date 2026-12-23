@@ -1,0 +1,179 @@
+{
+  "model_version": "0.1.0",
+  "trained_on": "synthetic-bootstrap",
+  "synthetic": true,
+  "disclaimer": "BOOTSTRAP MODEL - trained ONLY on SYNTHETIC feature vectors generated from expert priors. No real malware was used. Accuracy figures describe the synthetic distribution, NOT real-world performance. Retrain on a real labelled corpus (tools/train_model.py --csv) before relying on it.",
+  "created": "2026-11-23T03:26:26+00:00",
+  "roc_auc": 0.9689,
+  "at_threshold": [
+    {
+      "threshold": 0.5,
+      "precision": 0.9279,
+      "recall": 0.9213,
+      "false_positive_rate": 0.0604,
+      "tp": 2225,
+      "fp": 173,
+      "fn": 190,
+      "tn": 2692
+    },
+    {
+      "threshold": 0.6,
+      "precision": 0.946,
+      "recall": 0.8919,
+      "false_positive_rate": 0.0429,
+      "tp": 2154,
+      "fp": 123,
+      "fn": 261,
+      "tn": 2742
+    },
+    {
+      "threshold": 0.85,
+      "precision": 0.9721,
+      "recall": 0.7801,
+      "false_positive_rate": 0.0188,
+      "tp": 1884,
+      "fp": 54,
+      "fn": 531,
+      "tn": 2811
+    },
+    {
+      "threshold": 0.9,
+      "precision": 0.9782,
+      "recall": 0.7242,
+      "false_positive_rate": 0.0136,
+      "tp": 1749,
+      "fp": 39,
+      "fn": 666,
+      "tn": 2826
+    },
+    {
+      "threshold": 0.97,
+      "precision": 0.9812,
+      "recall": 0.5201,
+      "false_positive_rate": 0.0084,
+      "tp": 1256,
+      "fp": 24,
+      "fn": 1159,
+      "tn": 2841
+    }
+  ],
+  "segments": {
+    "pe": {
+      "n_train": 10260,
+      "n_test": 3420,
+      "positive_rate": 0.4265,
+      "roc_auc": 0.9685,
+      "at_threshold": [
+        {
+          "threshold": 0.5,
+          "precision": 0.9335,
+          "recall": 0.9136,
+          "false_positive_rate": 0.0484,
+          "tp": 1333,
+          "fp": 95,
+          "fn": 126,
+          "tn": 1866
+        },
+        {
+          "threshold": 0.6,
+          "precision": 0.9485,
+          "recall": 0.8835,
+          "false_positive_rate": 0.0357,
+          "tp": 1289,
+          "fp": 70,
+          "fn": 170,
+          "tn": 1891
+        },
+        {
+          "threshold": 0.85,
+          "precision": 0.9739,
+          "recall": 0.7683,
+          "false_positive_rate": 0.0153,
+          "tp": 1121,
+          "fp": 30,
+          "fn": 338,
+          "tn": 1931
+        },
+        {
+          "threshold": 0.9,
+          "precision": 0.9798,
+          "recall": 0.6998,
+          "false_positive_rate": 0.0107,
+          "tp": 1021,
+          "fp": 21,
+          "fn": 438,
+          "tn": 1940
+        },
+        {
+          "threshold": 0.97,
+          "precision": 0.9812,
+          "recall": 0.4661,
+          "false_positive_rate": 0.0066,
+          "tp": 680,
+          "fp": 13,
+          "fn": 779,
+          "tn": 1948
+        }
+      ]
+    },
+    "script": {
+      "n_train": 5580,
+      "n_test": 1860,
+      "positive_rate": 0.514,
+      "roc_auc": 0.9684,
+      "at_threshold": [
+        {
+          "threshold": 0.5,
+          "precision": 0.9196,
+          "recall": 0.9331,
+          "false_positive_rate": 0.0863,
+          "tp": 892,
+          "fp": 78,
+          "fn": 64,
+          "tn": 826
+        },
+        {
+          "threshold": 0.6,
+          "precision": 0.9423,
+          "recall": 0.9048,
+          "false_positive_rate": 0.0586,
+          "tp": 865,
+          "fp": 53,
+          "fn": 91,
+          "tn": 851
+        },
+        {
+          "threshold": 0.85,
+          "precision": 0.9695,
+          "recall": 0.7981,
+          "false_positive_rate": 0.0265,
+          "tp": 763,
+          "fp": 24,
+          "fn": 193,
+          "tn": 880
+        },
+        {
+          "threshold": 0.9,
+          "precision": 0.9759,
+          "recall": 0.7615,
+          "false_positive_rate": 0.0199,
+          "tp": 728,
+          "fp": 18,
+          "fn": 228,
+          "tn": 886
+        },
+        {
+          "threshold": 0.97,
+          "precision": 0.9813,
+          "recall": 0.6025,
+          "false_positive_rate": 0.0122,
+          "tp": 576,
+          "fp": 11,
+          "fn": 380,
+          "tn": 893
+        }
+      ]
+    }
+  },
+  "note": "Non-PE, non-script files have no ML segment; the ML layer is skipped for them."
+}

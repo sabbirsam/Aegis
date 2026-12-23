@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aegis Shield settings</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="page">
+    <div class="brand"><img src="icons/32.png" alt="" width="24" height="24"><span>Aegis Shield</span></div>
+    <div class="panel">
+      <h1>Connect this browser</h1>
+      <p>In the Aegis Shield app open Browser protection, choose <b>Pair a browser</b>, and type the code here. It works once and expires after 5 minutes.</p>
+      <div id="state" class="note" role="status">Checking…</div>
+      <form id="form">
+        <label for="code">Pairing code</label>
+        <div class="row">
+          <input id="code" name="code" maxlength="9" autocomplete="off" spellcheck="false" placeholder="ABCD-EFGH" required>
+          <button class="primary" type="submit">Pair</button>
+          <button id="forget" type="button" hidden>Disconnect this browser</button>
+        </div>
+      </form>
+      <h2>What is shared</h2>
+      <p class="muted">Addresses you open and the location of finished downloads are sent only to the Aegis Shield app on this PC. No browsing history is stored and nothing is sent to us or anyone else.</p>
+    </div>
+  </main>
+  <script type="module" src="options.js"></script>
+</body>
+</html>

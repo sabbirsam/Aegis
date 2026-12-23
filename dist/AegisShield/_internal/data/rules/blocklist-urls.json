@@ -1,0 +1,6 @@
+{
+  "version": "2026.11.0",
+  "note": "Synthetic seed entries using reserved .invalid/.test names; real feeds arrive via signed updates.",
+  "domains": ["malware-test.invalid", "phish-example.test", "evil-download.invalid"],
+  "urls": ["http://bad-host.test/payload/stage2"]
+}

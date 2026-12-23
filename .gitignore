@@ -1,0 +1,56 @@
+# ---- Secrets: never commit (the update signing key lives in ~/.aegis-dev/, outside the repo)
+.aegis-dev/
+*.pem.private
+update_private.pem
+*_private.pem
+*.key
+*.pfx
+*.p12
+*.cer.private
+.env
+.env.*
+!.env.example
+secrets.*
+credentials*.json
+*.secret
+# The public update key IS committed: data/keys/update_pubkey.pem
+
+# ---- Python virtual environment and caches
+.venv/
+venv/
+env/
+__pycache__/
+*.py[co]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# ---- Build output (made by build\build.ps1). dist/ IS committed so the installer can be downloaded.
+build/work/
+*.spec.bak
+
+# ---- Local runtime data (Aegis database, logs, quarantine) if run with a local data folder
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.log
+quarantine/
+
+# ---- Tool output and editor/OS files
+graphify-out/
+.claude/
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Never drop files the packaged app needs
+!dist/**

@@ -1,0 +1,64 @@
+{
+  "version": "2026.11.1",
+  "description": "Aegis Shield bundled core rules. Strings are hex-encoded so this file never matches itself.",
+  "hashes": [
+    {
+      "sha256": "82be21030eb28d4ca829d2477396343e8a4c1ca78a4fa7a618e3556a48613db4",
+      "name": "Aegis-Hash-SelfTest",
+      "category": "test-file",
+      "severity": "high",
+      "note": "sha256 of the ASCII bytes AEGIS-HASH-SELFTEST (no newline)"
+    }
+  ],
+  "patterns": [
+    {
+      "name": "Aegis-SelfTest-Marker",
+      "category": "test-file",
+      "severity": "high",
+      "condition": "all",
+      "max_offset": 1024,
+      "patterns": [
+        "41 45 47 49 53 2D 53 48 49 45 4C 44 2D [0-8] 53 49 47 4E 41 54 55 52 45 2D 53 45 4C 46 54 45 53 54"
+      ]
+    },
+    {
+      "name": "HackTool.CredDump.Mimikatz",
+      "category": "hacktool",
+      "severity": "high",
+      "condition": "all",
+      "patterns": [
+        "73 65 6B 75 72 6C 73 61 3A 3A 6C 6F 67 6F 6E 70 61 73 73 77 6F 72 64 73",
+        "67 65 6E 74 69 6C 6B 69 77 69"
+      ]
+    },
+    {
+      "name": "PUA.Packed.UPX.CorruptHeader",
+      "category": "pua",
+      "severity": "low",
+      "condition": "all",
+      "offset": 0,
+      "max_offset": 1024,
+      "patterns": [
+        "4D 5A"
+      ],
+      "disabled": true,
+      "note": "example of a disabled rule"
+    }
+  ],
+  "strings": [
+    {
+      "name": "Ransom.Note.Generic",
+      "category": "ransomware",
+      "severity": "medium",
+      "nocase": true,
+      "condition": "all",
+      "strings_hex": [
+        "79 6F 75 72 20 66 69 6C 65 73 20 68 61 76 65 20 62 65 65 6E 20 65 6E 63 72 79 70 74 65 64",
+        "62 69 74 63 6F 69 6E",
+        "64 65 63 72 79 70 74",
+        "70 72 69 76 61 74 65 20 6B 65 79"
+      ],
+      "disabled": true, "note": "example string rule; disabled by default because ransom notes are not executable and articles may quote them"
+    }
+  ]
+}

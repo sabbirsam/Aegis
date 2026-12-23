@@ -1,0 +1,18 @@
+[project]
+name = "aegis-shield"
+version = "0.2.0"
+description = "Independent AI-assisted antivirus for Windows"
+requires-python = ">=3.11"
+dependencies = ["fastapi", "uvicorn", "pywebview", "watchdog", "psutil", "numpy", "pefile", "cryptography", "httpx", "anthropic",
+                # engine content layers (docs/ENGINE.md, docs/THIRD_PARTY_NOTICES.md)
+                "yara-x>=1.0",      # YARA-X rules, BSD-3-Clause
+                "py7zr>=1.0",       # 7z archives, LGPL-2.1-or-later (used unmodified as a separate package)
+                "oletools>=0.60",   # Office macros (pulls olefile, msoffcrypto-tool, pcodedmp, pyparsing), BSD-2-Clause
+                ]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
