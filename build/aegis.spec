@@ -50,6 +50,7 @@ exe = EXE(
     name="AegisShield",
     debug=False, bootloader_ignore_signals=False, strip=False, upx=False,
     console=False,          # windowed; use --headless/--selftest with output redirection from a shell
+    icon=str(SRC / "aegis" / "ui" / "img" / "aegis.ico"),   # drawn by build/make_icons.py
     disable_windowed_traceback=False,
 )
 coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="AegisShield")

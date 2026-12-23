@@ -29,6 +29,26 @@
   }
 
   const TOPICS = {
+    // A scan finished. On the Scan page the page itself opens the log; elsewhere offer it (or open it for a
+    // right-click scan, which the user is waiting for).
+    'scan.finished': (d) => {
+      const id = d.scan_id || d.id; if (!id || A.currentRoute === 'scan') return;
+      const log = '#/scan/log/' + enc(id);
+      if (sessionStorage.getItem('aegis.autolog') === String(id)) { sessionStorage.removeItem('aegis.autolog'); location.hash = log; return; }
+      const n = d.threats || 0;
+      C.toast({ key: 'scan-done-' + id, level: n ? 'bad' : 'ok', title: n ? 'Scan finished: ' + n + ' threat' + (n === 1 ? '' : 's') + ' found' : 'Scan finished: no threats found',
+        message: (d.files_scanned !== undefined ? d.files_scanned + ' files checked' : ''), action: { label: 'Show results', run: go(log) } });
+    },
+    // "Scan with Aegis Shield" from the Explorer right-click menu: show that scan's progress
+    'scan.requested': (d) => {
+      if (!d.scan_id) return;
+      sessionStorage.setItem('aegis.scanid', String(d.scan_id));
+      sessionStorage.setItem('aegis.autolog', String(d.scan_id));  // open its results when it finishes
+      if (location.hash === '#/scan') window.dispatchEvent(new HashChangeEvent('hashchange'));
+      else location.hash = '#/scan';
+      const n = (d.paths || []).length;
+      C.toast({ level: 'info', title: 'Scanning your selection', message: n === 1 ? d.paths[0] : n + ' items' });
+    },
     'behavior.contained': (d) => { contained(d); },
     'detection.action_needed': (d) => {
       const id = enc(d.detection_id); const has = d.actions || ['quarantine', 'restrict', 'allow_once', 'exclude'];
@@ -73,7 +93,7 @@
       acts.push({ label: 'Keep blocking', run: () => true });
       C.toast({ key: 'app:' + d.rule_id + ':' + d.target, level: 'warn', title: 'Blocked ' + d.app + ' from ' + d.target, path: d.path, actions: acts });
     },
-    'ai.key_limited': (d) => info(d.reason === 'invalid' ? 'bad' : 'warn', d.reason === 'invalid' ? 'AI key rejected' : 'AI key limited', d.message || ((d.label || d.provider || 'A key') + ' hit a limit. The next key is used.'), '#/setup/ai'),
+    'ai.key_limited': (d) => info(d.reason === 'invalid' ? 'bad' : 'warn', d.reason === 'invalid' ? 'AI key rejected' : d.reason === 'model' ? 'AI model not available' : 'AI key limited', d.message || ((d.label || d.provider || 'A key') + ' hit a limit. The next key is used.'), '#/setup/ai'),
     'ai.all_keys_failed': (d) => info('bad', 'No AI key is working', d.message || 'Local protection keeps running without AI verdicts.', '#/setup/ai'),
     'privacy.state': (d) => info(d.state === 'connected' ? 'ok' : d.error ? 'bad' : 'info', 'Privacy connection', d.error || (F.cap(d.state) + (d.exit_country ? ', exit ' + String(d.exit_country).toUpperCase() : '')), '#/tools/privacy'),
     'device.threats': (d) => C.toast({ key: 'dev:' + d.root, level: 'bad', title: d.title || ('Threats on drive ' + d.root), message: d.message || '',

@@ -101,7 +101,7 @@
     return h('span', { class: 'chip ' + m[0] }, m[1]);
   };
   C.statusChip = function (s) {
-    const map = { open: ['warn', 'Needs review'], quarantined: ['info', 'Quarantined'], ignored: ['neutral', 'Ignored'], restored: ['neutral', 'Restored'], gone: ['neutral', 'File gone'] };
+    const map = { open: ['warn', 'Needs review'], quarantined: ['info', 'Quarantined'], ignored: ['neutral', 'Ignored'], restored: ['neutral', 'Restored'], gone: ['neutral', 'File gone'], defender: ['info', 'Quarantined by Defender'], defender_allowed: ['neutral', 'Allowed in Defender'] };
     const m = map[s] || ['neutral', F.cap(s)];
     return h('span', { class: 'chip ' + m[0] }, m[1]);
   };

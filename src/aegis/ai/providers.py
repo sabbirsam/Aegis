@@ -15,7 +15,7 @@ FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
 
 class ProviderError(Exception):
-    """kind: rate_limit | auth | no_verdict | network | error"""
+    """kind: rate_limit | auth | model | busy | no_verdict | timeout | network | error"""
 
     def __init__(self, kind: str, message: str, retry_after: float | None = None):
         super().__init__(message)
@@ -138,12 +138,18 @@ class Providers:
             raise ProviderError("rate_limit", "Rate limit or quota reached.", _seconds(headers.get("retry-after")))
         except (anthropic.AuthenticationError, anthropic.PermissionDeniedError):
             raise ProviderError("auth", "The API key was rejected.")
+        except anthropic.APITimeoutError:
+            raise ProviderError("timeout", "The AI model took too long to answer.")
         except anthropic.APIConnectionError:
             raise ProviderError("network", "Could not reach the Claude API.")
+        except anthropic.NotFoundError:
+            raise ProviderError("model", f"Model {model} is not available for this key.")
         except anthropic.APIStatusError as exc:
             status = getattr(exc, "status_code", 0)
-            if status in (402, 529) or "credit balance" in str(exc).lower():
+            if status == 402 or "credit balance" in str(exc).lower():
                 raise ProviderError("rate_limit", f"Claude API is not available for this key (HTTP {status}).")
+            if status in (500, 502, 503, 504, 529):
+                raise ProviderError("busy", f"The Claude API is busy right now (HTTP {status}).")
             raise ProviderError("error", f"Claude API error (HTTP {status}).")
         if resp.stop_reason in ("refusal", "schema_enforcement_failed", "max_tokens"):
             raise ProviderError("no_verdict", f"No verdict from the model ({resp.stop_reason}).")
@@ -154,6 +160,8 @@ class Providers:
     def _post(self, url: str, headers: dict, body: dict, timeout: float) -> dict:
         try:
             r = self.http.post(url, headers=headers, json=body, timeout=timeout)
+        except httpx.TimeoutException:
+            raise ProviderError("timeout", "The AI model took too long to answer.")
         except httpx.HTTPError:
             raise ProviderError("network", "Could not reach the AI service.")
         if r.status_code == 200:
@@ -170,6 +178,12 @@ class Providers:
             raise ProviderError("rate_limit", "Rate limit or quota reached.", delay)
         if r.status_code in (401, 403) or "API_KEY_INVALID" in text or "API key not valid" in text:
             raise ProviderError("auth", "The API key was rejected.")
+        if r.status_code == 404 or (r.status_code == 400 and re.search(r"model\b.{0,80}\b(not found|does not exist|not supported)", text, re.I | re.S)):
+            name = str(body.get("model") or "") or url.rsplit("/models/", 1)[-1].split(":")[0]
+            raise ProviderError("model", f"Model {name} is not available for this key." if name else
+                                "This model is not available for this key.")
+        if r.status_code in (500, 502, 503, 504, 529):
+            raise ProviderError("busy", "The AI model is busy right now (HTTP %d)." % r.status_code)
         raise ProviderError("error", f"AI service error (HTTP {r.status_code}).")
 
     def _gemini(self, key, model, system, user, schema, timeout):
@@ -178,7 +192,9 @@ class Providers:
         data = self._post(GEMINI_URL.format(model=model), {"x-goog-api-key": key}, {
             "systemInstruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": [{"text": user}]}],
-            "generationConfig": {"responseMimeType": "application/json", "responseSchema": _strip_extra(schema)},
+            "generationConfig": {"responseMimeType": "application/json", "responseSchema": _strip_extra(schema),
+                                 # Gemini 3 thinks long by default; a short think answers in seconds, not tens
+                                 **({"thinkingConfig": {"thinkingLevel": "low"}} if model.startswith("gemini-3") else {})},
         }, timeout)
         try:
             cand = data["candidates"][0]

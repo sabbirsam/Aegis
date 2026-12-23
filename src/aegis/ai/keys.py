@@ -83,6 +83,8 @@ class KeyStore:
             sets["label"] = str(patch["label"])[:80]
         if "model" in patch:
             sets["model"] = str(patch["model"] or "")[:120]
+            if sets["model"] != row["model"]:  # a new model deserves a fresh try
+                sets.update(cooldown_until=0, last_error="")
         if "base_url" in patch:
             sets["base_url"] = check_base_url(patch["base_url"])
         if "priority" in patch:
@@ -139,6 +141,8 @@ class KeyStore:
                 start = next((i for i, r in enumerate(rows) if r["id"] > self._last_rr), 0)
                 rows = rows[start:] + rows[:start]
                 self._last_rr = rows[0]["id"]
+        # keys whose last call worked go first, so one slow or broken key does not delay every request
+        rows.sort(key=lambda r: bool(r["last_error"]))
         return rows
 
     def record(self, key_id: int, ok: bool, error: str = "") -> None:

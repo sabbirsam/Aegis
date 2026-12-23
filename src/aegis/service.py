@@ -347,6 +347,8 @@ class AegisCore:
         status = "quarantined" if action == "quarantined" else \
             "restricted" if action == "restricted" else \
             "gone" if action == "gone" else \
+            "defender" if action == "defender_quarantined" else \
+            "defender_allowed" if action == "defender_allowed" else \
             "ignored" if action in ("ignored", "excluded", "restored", "allowed_once") else "open"  # + app control
         return {"id": r["id"], "scan_id": r.get("scan_id"), "path": r.get("path"), "sha256": r.get("sha256"),
                 "verdict": str(r.get("verdict") or "").upper(), "score": r.get("score"),
@@ -365,9 +367,9 @@ class AegisCore:
         if status == "open":
             sql += " AND (action IS NULL OR action IN ('none','reported'))"
         elif status == "quarantined":
-            sql += " AND action='quarantined'"
+            sql += " AND action IN ('quarantined','defender_quarantined')"
         elif status == "ignored":
-            sql += " AND action IN ('ignored','excluded','restored','allowed_once','gone')"
+            sql += " AND action IN ('ignored','excluded','restored','allowed_once','gone','defender_allowed')"
         elif status == "restricted":  # app control: kept under a restrict rule
             sql += " AND action='restricted'"
         if q:
@@ -423,7 +425,8 @@ class AegisCore:
             rows = self.db.query("SELECT id, path FROM detections WHERE action IS NULL OR action IN ('none','reported')")
             out["detections_missing"] = [r["id"] for r in rows if r["path"] and not os.path.exists(r["path"])]
         if resolved:
-            rows = self.db.query("SELECT id FROM detections WHERE action IN ('ignored','excluded','restored','allowed_once','gone')")
+            rows = self.db.query("SELECT id FROM detections WHERE action IN ('ignored','excluded','restored','allowed_once',"
+                                 "'gone','defender_quarantined','defender_allowed')")
             out["detections_resolved"] = [r["id"] for r in rows]
         if quarantine_gone:
             out["quarantine"] = [r["id"] for r in self.quarantine.list()
@@ -507,7 +510,7 @@ class AegisCore:
                 out.append({"id": eid, "kind": kind, "value": v, "created_at": iso(meta.get(eid))})
         return out
 
-    def add_exclusion(self, kind: str, value: str) -> dict:
+    def add_exclusion(self, kind: str, value: str, sync_defender: bool = True) -> dict:
         key = self._EX_KEYS[kind]
         cur = list((self.settings.get("exclusions", {}) or {}).get(key, []) or [])
         if value.lower() not in [str(x).lower() for x in cur]:
@@ -519,7 +522,27 @@ class AegisCore:
         self.db.log_event("info", "settings", "Exclusion added", {"kind": kind, "value": value})
         if kind in ("path", "extension"):
             self._resolve_excluded_detections()
+        if sync_defender:
+            self._defender_sync("add", kind, value)
         return {"id": eid, "kind": kind, "value": value, "created_at": iso(times[eid])}
+
+    def _defender_sync(self, op: str, kind: str, value: str) -> None:
+        """Safe in Aegis = safe in Microsoft Defender (exclusions mirrored; see plugins/defender.py)."""
+        d = getattr(self, "defender", None)
+        if d is None or not hasattr(d, "on_exclusion"):
+            return
+        paths = None
+        if kind == "hash":  # Defender has no hash exclusions: exclude the file(s) with that hash instead
+            try:
+                rows = self.db.query("SELECT DISTINCT path FROM detections WHERE sha256=? AND path IS NOT NULL", (value,))
+                rows += self.db.query("SELECT DISTINCT orig_path AS path FROM quarantine WHERE sha256=?", (value,))
+                paths = list(dict.fromkeys(r["path"] for r in rows if r.get("path")))
+            except Exception:
+                paths = []
+        try:
+            d.on_exclusion(op, kind, value, paths)
+        except Exception:
+            log.exception("defender sync failed")
 
     def _resolve_excluded_detections(self) -> int:
         """Detections waiting for a decision inside an excluded location are settled as excluded."""
@@ -539,6 +562,7 @@ class AegisCore:
                 cur = [x for x in (self.settings.get("exclusions", {}) or {}).get(key, []) if x != it["value"]]
                 self.settings.update({"exclusions": {key: cur}})
                 self.db.log_event("info", "settings", "Exclusion removed", {"kind": it["kind"], "value": it["value"]})
+                self._defender_sync("remove", it["kind"], it["value"])
                 return True
         return False
 

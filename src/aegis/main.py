@@ -76,6 +76,7 @@ def _msgbox(text: str) -> None:
 
 # ----------------------------------------------------------------------------- selftest
 def selftest(out_file: str | None = None) -> int:
+    os.environ["AEGIS_NO_DEFENDER_SYNC"] = "1"  # the self test must not change Defender's settings
     from .service import selftest_payloads
     checks: dict[str, object] = {}
     tmp = Path(tempfile.mkdtemp(prefix="aegis-selftest-"))
@@ -205,8 +206,13 @@ class JsApi:
             return False
 
     def close(self):
+        """The window's X: keep protecting from the tray (like other antivirus); Exit is in the tray menu."""
         try:
-            self._win().destroy()
+            if _TRAY.get("tray") is not None:
+                _hide_window()
+                _hint_tray_once()
+            else:
+                self._win().destroy()
         except Exception:
             pass
 
@@ -233,6 +239,95 @@ def _bind(port: int) -> socket.socket:
     return s
 
 
+_TRAY: dict = {}
+
+
+def _hint_tray_once() -> None:
+    t = _TRAY.get("tray")
+    if t is not None and not _TRAY.get("hinted"):
+        _TRAY["hinted"] = True
+        t.notify("Aegis Shield is still protecting your PC",
+                 "It keeps running in the notification area. Right-click the shield icon to exit.")
+
+
+def _tray_state(core) -> str:
+    try:
+        if not core.module_enabled("realtime"):
+            return "off"
+        return core.status().get("state") or "attention"
+    except Exception:
+        return "attention"
+
+
+def _own_window_handle():
+    """HWND of our visible-or-hidden top-level "Aegis Shield" window (pure Win32, safe from any thread)."""
+    import ctypes
+    from ctypes import wintypes
+    u32 = ctypes.windll.user32
+    pid = os.getpid()
+    found = []
+    PROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def cb(hwnd, _):
+        owner = wintypes.DWORD()
+        u32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == pid:
+            buf = ctypes.create_unicode_buffer(256)
+            u32.GetWindowTextW(hwnd, buf, 256)
+            if buf.value == "Aegis Shield":
+                found.append(hwnd)
+                return False
+        return True
+    u32.EnumWindows(PROC(cb), 0)
+    return found[0] if found else None
+
+
+def _hide_window() -> None:
+    """Hide to the tray with Win32 (safe from any thread, never waits for the GUI thread)."""
+    try:
+        import ctypes
+        hwnd = _own_window_handle()
+        if hwnd:
+            ctypes.windll.user32.ShowWindowAsync(hwnd, 0)  # SW_HIDE
+    except Exception:
+        log.debug("could not hide the window", exc_info=True)
+
+
+def _close_window() -> None:
+    try:
+        import ctypes
+        hwnd = _own_window_handle()
+        if hwnd:
+            ctypes.windll.user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE (asynchronous)
+    except Exception:
+        log.debug("could not close the window", exc_info=True)
+
+
+def _bring_to_front() -> None:
+    """Show the window (restored only if minimized, never un-maximized) and give it focus.
+
+    Runs on its own thread with a time limit. Note: pywebview's on_top setter is not thread-safe on Windows
+    (it set TopMost from a worker thread and froze the window), so only Invoke-safe calls and Win32 are used."""
+    def work():
+        # Win32 only (ctypes releases the GIL; the Async calls never wait for the GUI thread). Calling pywebview /
+        # .NET from this thread can hold the GIL while waiting for the GUI thread, which freezes all of Aegis.
+        try:
+            import ctypes
+            u32 = ctypes.windll.user32
+            hwnd = _own_window_handle()
+            if hwnd:
+                if u32.IsIconic(hwnd):
+                    u32.ShowWindowAsync(hwnd, 9)   # SW_RESTORE
+                elif not u32.IsWindowVisible(hwnd):
+                    u32.ShowWindowAsync(hwnd, 5)   # SW_SHOW (was hidden to the tray)
+                u32.SetForegroundWindow(hwnd)
+        except Exception:
+            log.debug("could not bring the window forward", exc_info=True)
+    t = threading.Thread(target=work, name="aegis-front", daemon=True)
+    t.start()
+    t.join(5)
+
+
 def run_app(args) -> int:
     import uvicorn
     from .api.app import create_app
@@ -255,8 +350,31 @@ def run_app(args) -> int:
         print("API failed to start", file=sys.stderr)
         return 1
     core.start()
-    url = f"http://127.0.0.1:{port}/?token={token}"
     stop = threading.Event()
+    from .shellscan import Inbox
+    inbox = Inbox(core, show=_bring_to_front)
+    inbox.start()
+    tray = None
+    if not (args.headless or args.no_window):
+        from .tray import Tray
+
+        def tray_scan():
+            if core.scanner is not None and not core.scanner.active_ids():
+                sid = core.scanner.start("quick")
+                core.bus.publish("scan.requested", {"scan_id": sid, "paths": []})
+            _bring_to_front()
+
+        def tray_exit():
+            _TRAY["exiting"] = True
+            _close_window()  # the window's closing handler now lets it close; webview.start() then returns
+            stop.set()
+
+        tray = Tray(lambda: _tray_state(core), _bring_to_front, tray_scan, tray_exit)
+        if tray.start():
+            _TRAY["tray"] = tray
+        else:
+            tray = None
+    url = f"http://127.0.0.1:{port}/?token={token}"
 
     def shutdown(*_):
         stop.set()
@@ -278,9 +396,21 @@ def run_app(args) -> int:
             opened = False
             try:
                 import webview
-                webview.create_window("Aegis Shield", url, js_api=JsApi(), width=1280, height=800,
-                                      min_size=(1100, 700), frameless=True, easy_drag=False)
-                webview.start()  # blocks until the window closes
+                win = webview.create_window("Aegis Shield", url, js_api=JsApi(), width=1280, height=800,
+                                            min_size=(1100, 700), frameless=True, easy_drag=False,
+                                            hidden=bool(args.tray and tray is not None))
+
+                def on_closing():
+                    # Alt+F4 or "Close window" on the taskbar: hide to the tray unless Exit was chosen there
+                    if tray is not None and not _TRAY.get("exiting"):
+                        threading.Thread(target=lambda: (_hide_window(), _hint_tray_once()), daemon=True).start()
+                        return False
+                    return True
+                try:
+                    win.events.closing += on_closing
+                except Exception:
+                    pass
+                webview.start()  # blocks until the window is destroyed (Exit in the tray menu)
                 opened = True
             except Exception:
                 log.exception("native window unavailable; falling back to the default browser")
@@ -290,6 +420,9 @@ def run_app(args) -> int:
                 while not stop.wait(0.5):
                     pass
     finally:
+        if tray is not None:
+            tray.stop()
+        inbox.stop()
         server.should_exit = True
         core.close()
         t.join(5)
@@ -302,6 +435,9 @@ def parse_args(argv=None):
     ap.add_argument("--headless", action="store_true", help="service-like mode: no window, no console output")
     ap.add_argument("--port", type=int, default=0, help="API port on 127.0.0.1 (default: random)")
     ap.add_argument("--scan", metavar="PATH", help="one-shot scan of PATH, JSON result, exit 1 if threats found")
+    ap.add_argument("--tray", action="store_true", help="start in the notification area without opening the window")
+    ap.add_argument("--scan-path", metavar="PATH", action="append",
+                    help="scan PATH in the running app (Explorer \"Scan with Aegis Shield\"); starts the app if needed")
     ap.add_argument("--selftest", action="store_true", help="run the built-in self test and print PASS/FAIL JSON")
     ap.add_argument("--out", metavar="FILE", help="with --selftest: also write the JSON result to FILE")
     ap.add_argument("--version", action="version", version=f"Aegis Shield {__version__}")
@@ -316,13 +452,33 @@ def main(argv=None) -> int:
     _setup_logging()
     if args.scan:
         return cli_scan(args.scan)
-    if not _single_instance():
+    if args.scan_path or not args.tray:
+        try:  # we were started by the user's click: let the running Aegis take the foreground
+            import ctypes
+            ctypes.windll.user32.AllowSetForegroundWindow(-1)  # ASFW_ANY
+        except Exception:
+            pass
+    if args.scan_path:
+        from . import shellscan
+        try:
+            shellscan.submit(args.scan_path)
+        except OSError:
+            log.exception("could not queue the scan request")
+        if not _single_instance():
+            return 0  # the running app picks the request up and shows its window
+    elif not _single_instance():
         msg = "Aegis Shield is already running."
-        if had_console and not args.headless:
-            print(msg, file=sys.stderr)
-        else:
-            _msgbox(msg)
-        return 3
+        if args.headless:
+            return 3
+        if had_console:
+            print(msg + " Showing its window.", file=sys.stderr)
+        if not args.tray:
+            from . import shellscan
+            try:
+                shellscan.submit_show()  # bring the running (maybe hidden) window forward
+            except OSError:
+                _msgbox(msg)
+        return 0
     return run_app(args)
 
 

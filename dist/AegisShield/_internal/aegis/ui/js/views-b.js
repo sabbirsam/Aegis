@@ -5,8 +5,42 @@
   const { h, icon, clear, F } = A.U;
   const C = A.C;
 
+  /* What Microsoft Defender found, next to Aegis (read-only). Both run until Aegis is registered with Windows. */
+  A.defenderDialog = async function () {
+    const body = h('div', {}, h('p', { class: 't2' }, 'Reading Microsoft Defender...'));
+    const dlg = C.dialog({ title: 'Microsoft Defender', cls: 'wide', body: [body], actions: [{ label: 'Open Windows Security', value: () => { A.api.post('/defender/open', {}).catch(() => {}); return null; } }, { label: 'Close', kind: 'primary', value: null }] });
+    let d;
+    try { d = await A.api.get('/defender?refresh=true'); } catch (e) { clear(body); body.append(C.errorBox ? C.errorBox(e) : h('p', {}, String(e.message || e))); return dlg; }
+    clear(body);
+    if (!d.available) { body.append(h('p', {}, 'Microsoft Defender is not available on this PC (another antivirus may have replaced it).')); return dlg; }
+    body.append(
+      h('p', {}, 'Real-time protection: ', h('strong', {}, d.realtime ? 'on' : 'off'), d.tamper_protected ? ' · Tamper protection on' : ''),
+      h('p', { class: 't2' }, 'Windows keeps Defender running next to any antivirus that is not registered with Windows Security Center, ' +
+        'which needs Microsoft approval. Running both is safe: whichever sees a threat first removes it, and files in Aegis quarantine are ' +
+        'stored scrambled so Defender does not flag them again. Do not turn Defender off unless another registered antivirus replaces it.'));
+    const syncBox = h('input', { type: 'checkbox', id: 'def-sync' });
+    A.api.get('/defender/settings').then((st) => { syncBox.checked = !!st.sync_exclusions; }).catch(() => {});
+    syncBox.addEventListener('change', async () => {
+      try { await A.api.put('/defender/settings', { sync_exclusions: syncBox.checked }); C.toast({ level: 'ok', title: syncBox.checked ? 'Defender will follow your choices' : 'Defender will not be changed' }); }
+      catch (e) { C.errorToast(e); syncBox.checked = !syncBox.checked; }
+    });
+    body.append(h('label', { class: 'check', for: 'def-sync', style: 'display:flex;gap:8px;align-items:flex-start;margin:8px 0 12px' }, syncBox,
+      h('span', {}, h('strong', {}, 'Safe in Aegis = safe in Defender. '), 'When you mark a file, folder or file type safe in Aegis, it is added to Defender\'s exclusions too ' +
+        '(and taken back from Defender\'s quarantine if Defender removed it). Windows asks for permission each time.')));
+    const items = d.items || [];
+    if (!items.length) { body.append(h('p', {}, 'Defender has no detections in its history.')); return dlg; }
+    body.append(C.table([
+      { h: 'Found', render: (i) => F.date ? F.date(i.time) : i.time },
+      { h: 'Threat', render: (i) => h('span', {}, i.threat, i.times > 1 ? h('span', { class: 't2' }, ' ×' + i.times) : '') },
+      { h: 'File', render: (i) => h('span', { class: 'mono', style: 'word-break:break-all' }, (i.paths || [])[0] || '') },
+      { h: 'Status', render: (i) => i.active ? (i.file_gone ? 'Needs action in Windows Security (file already gone)' : 'Needs action in Windows Security') : (i.handled ? 'Removed by Defender' : 'Not removed') + (i.also_aegis ? ' · Aegis found it too' : '') }
+    ], items.slice(0, 50), { caption: 'Defender detections' }));
+    return dlg;
+  };
+
   A.views['tools/threats'] = function (root) {
     const f = { verdict: '', status: '', q: '' };
+    A.redraw = () => load();
     const listHost = h('div');
     const sel = (id, label, opts, key) => h('div', { class: 'field' }, h('label', { for: id }, label),
       h('select', { class: 'input', id, onchange: (e) => { f[key] = e.target.value; load(); } }, opts.map((o) => h('option', { value: o[0], selected: f[key] === o[0] }, o[1]))));
@@ -20,7 +54,8 @@
           sel('f-v', 'Verdict', [['', 'All verdicts'], ['MALICIOUS', 'Malicious'], ['SUSPICIOUS', 'Suspicious']], 'verdict'),
           sel('f-s', 'Status', [['', 'Any status'], ['open', 'Needs review'], ['quarantined', 'Quarantined'], ['ignored', 'Ignored']], 'status'),
           h('div', { class: 'field search' }, h('label', { for: 'q' }, 'Search'), search),
-          h('div', { class: 'field', style: 'align-self:end' }, A.V.button('Clean up history', async () => { if (await A.cleanupHistory({ missing: true })) load(); }, '', 'trash'))),
+          h('div', { class: 'field', style: 'align-self:end' }, A.V.button('Clean up history', async () => { if (await A.cleanupHistory({ missing: true })) load(); }, '', 'trash')),
+          h('div', { class: 'field', style: 'align-self:end' }, A.V.button('Microsoft Defender', () => A.defenderDialog(), '', 'shieldCheck'))),
         listHost));
 
     async function load() {
@@ -74,6 +109,7 @@
       clear(host);
       await C.load(host, () => A.api.list('/quarantine'), render);
     }
+    A.redraw = load;
     const f = { q: '', threat: '', when: '' };
     function render(all) {
       if (!all.length) { host.append(h('div', { class: 'card' }, C.empty('quarantine', 'Quarantine is empty', 'Files you quarantine, and files removed automatically on a signature match, are kept here until you decide.'))); return; }

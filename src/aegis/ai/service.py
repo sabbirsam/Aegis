@@ -18,13 +18,15 @@ from .providers import Providers, ProviderError
 
 log = logging.getLogger("aegis.ai")
 
-TIMEOUT_S = 20.0
+TIMEOUT_S = 30.0
 BEHAVIOR_TIMEOUT_S = 15.0
-DEADLINE_S = 45.0          # all keys together
+DEADLINE_S = 100.0         # all keys together
+MODEL_COOLDOWN_S = 6 * 3600  # a key whose model is gone waits for the user to pick another
+BUSY_COOLDOWN_S = 60.0
 DEFAULT_COOLDOWN_S = 60.0
 CACHE_TTL_S = 30 * 86400
 STRATEGIES = ("failover", "round_robin")
-DEFAULT_MODELS = {"anthropic": "claude-opus-5-5", "gemini": "gemini-2.5-flash", "openai": "gpt-4o-mini",
+DEFAULT_MODELS = {"anthropic": "claude-opus-5-5", "gemini": "gemini-3-flash-preview", "openai": "gpt-4o-mini",
                   "openrouter": "openrouter/auto", "xai": "grok-4", "local": "llama3.1"}
 # ids that older Aegis versions offered but the provider never served
 RENAMED_MODELS = {"claude-opus-5-6": "claude-opus-5-5", "claude-sonnet-5-6": "claude-sonnet-5-5"}
@@ -121,6 +123,11 @@ class AIService:
             provider, key, base_url = row["provider"], self.keys.secret(row), row["base_url"]
         if provider not in PROVIDERS:
             raise AIError(422, "invalid_request", "Unknown provider.")
+        if not key and provider != "local":  # reuse a key already saved for this provider
+            for r in self.keys.rows():
+                if r["provider"] == provider and r.get("enabled", 1) and not r.get("invalid"):
+                    key, base_url = self.keys.secret(r), base_url or r["base_url"]
+                    break
         if provider == "local":
             base_url, key = base_url or LOCAL_DEFAULT_URL, key or NO_KEY
         if not key:
@@ -130,9 +137,19 @@ class AIService:
         except ValueError as exc:
             raise AIError(422, "invalid_request", str(exc))
         try:
-            return {"models": self.providers.list_models(provider, key, base_url, TIMEOUT_S)}
+            models = self.providers.list_models(provider, key, base_url, TIMEOUT_S)
+            if models:  # remembered, so the next key for this provider shows them without asking again
+                cache = dict(self.core.settings.get("ai.model_cache", {}) or {})
+                cache[provider] = {"models": list(models)[:500], "ts": time.time()}
+                self.core.settings.update({"ai": {"model_cache": cache}})
+            return {"models": models}
         except ProviderError as exc:
             return {"models": [], "error": exc.message, "kind": exc.kind}
+
+    def model_cache(self) -> dict:
+        """Model lists loaded earlier, per provider: {provider: {models, ts}}."""
+        cache = self.core.settings.get("ai.model_cache", {}) or {}
+        return {p: v for p, v in cache.items() if p in PROVIDERS and isinstance(v, dict)}
 
     def _model(self, row: dict) -> str:
         m = row["model"] or self.settings()["models"].get(row["provider"]) or DEFAULT_MODELS.get(row["provider"], "")
@@ -190,6 +207,13 @@ class AIService:
                 until = self.keys.cool_down(row["id"], wait)
                 self._publish("ai.key_limited", {**info, "reason": "rate_limit", "cooldown_until": until,
                                                  "message": f"{row['label']} reached its limit."})
+            elif exc.kind == "model":
+                until = self.keys.cool_down(row["id"], MODEL_COOLDOWN_S)
+                self._publish("ai.key_limited", {**info, "reason": "model", "cooldown_until": until,
+                                                 "message": f"{row['label']}: {exc.message} Edit the key and choose "
+                                                            "another model. Other keys are used meanwhile."})
+            elif exc.kind == "busy":
+                self.keys.cool_down(row["id"], BUSY_COOLDOWN_S)
             elif exc.kind == "auth":
                 self.keys.set_invalid(row["id"])
                 self._publish("ai.key_limited", {**info, "reason": "invalid", "cooldown_until": None,
@@ -209,19 +233,23 @@ class AIService:
             self._all_failed(message)
             return None, {"status": "unavailable", "message": message}
         end = time.monotonic() + deadline
-        message = "All AI keys failed."
+        message, tried = "All AI keys failed.", 0
         for row in rows:
             left = end - time.monotonic()
             if left <= 0.5:
                 break
+            tried += 1
             try:
                 data, model = self._attempt(row, system, user, schema, min(timeout, left))
             except ProviderError as exc:
                 message = exc.message
+                log.info("AI key %s (%s) failed: %s; trying the next key", row["id"], row["label"], exc.message)
                 if exc.kind == "no_verdict":  # the model answered; another key would not change that
                     return None, {"status": "no_verdict", "message": message}
                 continue
             return data, {"status": "ok", "provider": row["provider"], "model": model, "key_model": self._model(row)}
+        if tried > 1:
+            message = f"Tried {tried} AI keys; none answered. Last error: {message}"
         self._all_failed(message)
         return None, {"status": "unavailable", "message": message}
 

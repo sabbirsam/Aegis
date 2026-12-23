@@ -62,7 +62,21 @@
   }
   A.refreshStatus = refreshStatus;
   /* after an event or a decision: refresh badges and, on Overview, the banner */
-  A.changed = async function () { await refreshStatus(); if (A.redraw && !document.querySelector('dialog[open]')) A.redraw(); };
+  /* Something changed (an action here, a live event, Defender): refresh the badges and redraw the open page.
+     Batched; never while the user is typing in the page, a dialog/drawer is open or a bulk action runs. */
+  let changeTimer = null;
+  A.changed = function () {
+    clearTimeout(changeTimer);
+    return new Promise((done) => { changeTimer = setTimeout(async () => {
+      await refreshStatus();
+      const ae = document.activeElement;
+      const typing = ae && ae.closest && ae.closest('#main') && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName) && ae.type !== 'checkbox' && ae.type !== 'radio';
+      if (A.redraw && !A.bulkRunning && !typing && !document.querySelector('dialog[open]') && !document.querySelector('.drawer')) {
+        try { await A.redraw(); } catch (e) { /* page shows its own error */ }
+      }
+      done();
+    }, 400); });
+  };
 
   /* ---------- routing ---------- */
   function resolve(hash) {
@@ -83,6 +97,7 @@
     const main = $('#main'); clear(main);
     const nav = NAV.find((n) => n[0] === r.parent);
     document.title = (A.titles && A.titles[r.key] || nav[1]) + ' · Aegis Shield';
+    A.redraw = null;  // each page registers its own refresh (V.page does it for most)
     cleanup = A.views[r.key](main, r.args) || null;
     main.focus({ preventScroll: true }); window.scrollTo(0, 0);
   }
@@ -126,6 +141,7 @@
     const t = ev.topic || ev.type || 'info';
     if (A.topic && A.topic(t, Object.assign({}, ev, ev.payload || {}, ev.data || {}))) { A.changed(); return; }
     if (t === 'status' || t === 'detection' || t === 'quarantine' || t === 'protection' || t === 'scan') refreshStatus();
+    if (/^(detection|threat|quarantine|protection|defender|behavior|incident|device|exclusion|settings|scan$|scan\.(done|finished|complete))/.test(t)) A.changed();
     if (t === 'scan_progress' || t === 'status') return;
     if (ev.silent) return;
     if (t === 'quarantine' && A.bulkRunning) return;  // one summary toast at the end of a bulk action instead

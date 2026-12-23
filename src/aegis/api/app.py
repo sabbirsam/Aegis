@@ -377,8 +377,9 @@ def create_app(core: AegisCore, token: str, ui_path: Path | None = None) -> Fast
     # ---- detections
     @api.get("/detections")
     def detections(verdict: str | None = None, status: str | None = None, q: str | None = None,
-                   limit: int = Query(200, ge=1, le=1000), offset: int = Query(0, ge=0)):
-        items = core.list_detections(verdict, status, q, limit, offset)
+                   limit: int = Query(200, ge=1, le=1000), offset: int = Query(0, ge=0),
+                   scan_id: int | None = Query(None, ge=1)):
+        items = core.list_detections(verdict, status, q, limit, offset, scan_id=scan_id)
         return {"items": items, "total": len(items), "open_total": core.count_open_detections()}
 
     @api.post("/detections/close-missing")

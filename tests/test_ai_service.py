@@ -499,3 +499,58 @@ def test_list_models_bad_key_reports_without_leaking(core):
 def test_old_wrong_claude_id_is_mapped(core):
     ai = make(core)
     assert ai._model({"model": "claude-opus-5-6", "provider": "anthropic"}) == "claude-opus-5-5"
+
+
+def test_model_list_is_remembered_and_saved_key_reused(core):
+    ai = make(core, net=Net(lambda r: httpx.Response(200, json={"data": [{"id": "m2"}, {"id": "m1"}]})))
+    with pytest.raises(Exception):
+        ai.list_models("openai", "")                  # no key typed and none saved
+    ai.add_key("openai", "sk-abcdefgh1234")
+    assert ai.list_models("openai", "")["models"] == ["m1", "m2"]   # uses the saved key
+    assert ai.model_cache()["openai"]["models"] == ["m1", "m2"]     # remembered for the next key
+
+
+# ---- failover when a key is slow, busy or set to a model that is gone
+def test_failed_keys_hand_over_to_the_next_one(core, events):
+    def reply(r):
+        k = r.headers["authorization"].split()[-1]
+        if k.endswith("-a"):
+            raise httpx.ReadTimeout("slow", request=r)
+        if k.endswith("-b"):
+            return httpx.Response(404, json={"error": {"message": "model not found"}})
+        if k.endswith("-c"):
+            return httpx.Response(503, json={"error": {"message": "high demand"}})
+        return openai_ok()
+    ai = make(core, Net(reply))
+    ids = [ai.keys.add("openai", f"sk-abcdefgh-{s}", model="gpt-5-mini")["id"] for s in "abcd"]
+    data, meta = ai.ask("s", "u", verdict.VERDICT_SCHEMA)
+    assert data == VERDICT and meta["status"] == "ok"
+    assert ai.net.keys_used == [f"sk-abcdefgh-{s}" for s in "abcd"]
+    a, b, c = (ai.keys.view(ai.keys.row(i)) for i in ids[:3])
+    assert a["last_error"] == "The AI model took too long to answer." and a["status"] == "ready"
+    assert b["status"] == "cooling" and "gpt-5-mini is not available" in b["last_error"]
+    assert c["status"] == "cooling" and c["cooldown_until"] == 1060.0
+    assert any(e["type"] == "ai.key_limited" and e["data"]["reason"] == "model" for e in events)
+    # next time the key that worked goes first; the slow one moves behind it
+    ai.ask("s", "u", verdict.VERDICT_SCHEMA)
+    assert ai.net.keys_used[4] == "sk-abcdefgh-d"
+    # choosing another model gives the key a fresh try
+    ai.keys.update(ids[1], {"model": "gpt-5"})
+    assert ai.keys.view(ai.keys.row(ids[1]))["status"] == "ready"
+
+
+def test_all_failing_says_how_many_were_tried(core, events):
+    ai = make(core, Net(lambda r: httpx.Response(500)))
+    for s in "ab":
+        ai.keys.add("openai", f"sk-abcdefgh-{s}")
+    data, meta = ai.ask("s", "u", verdict.VERDICT_SCHEMA)
+    assert data is None and meta["message"].startswith("Tried 2 AI keys")
+
+
+def test_gemini_3_asks_for_a_short_think():
+    for model, want in (("gemini-3-flash-preview", True), ("gemini-2.5-pro", False)):
+        net = Net(lambda r: gemini_ok())
+        Providers(http=httpx.Client(transport=httpx.MockTransport(net))).call(
+            "gemini", "AIza-secret-key", model, "sys", "usr", verdict.VERDICT_SCHEMA, 20)
+        config = json.loads(net.requests[0].content)["generationConfig"]
+        assert ("thinkingConfig" in config) is want

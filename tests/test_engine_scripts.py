@@ -36,7 +36,13 @@ def scan(tmp_path, env, name, data):
     settings, db = env
     p = tmp_path / name
     p.write_bytes(data if isinstance(data, bytes) else data.encode())
-    return _skip_if_blocked(pipeline.analyze_file(p, settings, db))
+    try:
+        return _skip_if_blocked(pipeline.analyze_file(p, settings, db))
+    finally:  # threat-shaped samples must not linger where the PC's own antivirus would report them
+        try:
+            p.unlink()
+        except OSError:
+            pass
 
 
 def enc(cmd: str) -> str:

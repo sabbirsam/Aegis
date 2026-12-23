@@ -82,6 +82,10 @@ def router(core) -> APIRouter:
                                   str(body.get("base_url") or ""))
         return _guard(run)
 
+    @r.get("/models/cache")
+    def models_cache():
+        return ai.model_cache()
+
     @r.post("/test-all")
     def test_all():
         return _guard(ai.test_all)

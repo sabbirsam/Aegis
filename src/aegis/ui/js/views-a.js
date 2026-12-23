@@ -222,7 +222,12 @@
         if (!alive) return;
         lastView = v;
         if (['running', 'paused'].includes(v.state)) renderProgress(v);
-        else { stopPoll(); prog.hidden = true; sessionStorage.removeItem('aegis.scanid'); scanId = null; lastView = null; renderResults(); }
+        else {
+          const doneId = scanId;
+          stopPoll(); prog.hidden = true; sessionStorage.removeItem('aegis.scanid'); scanId = null; lastView = null;
+          if (v.state === 'completed' || v.state === 'cancelled' || v.state === 'error' || v.state === 'failed') { sessionStorage.removeItem('aegis.autolog'); location.hash = '#/scan/log/' + encodeURIComponent(doneId); return; }
+          renderResults();
+        }
       } catch (e) {
         if (e.status === 404) { sessionStorage.removeItem('aegis.scanid'); scanId = null; stopPoll(); prog.hidden = true; return; }
         stopPoll(); prog.hidden = false; clear(prog); prog.append(C.errorBox(e, beginPoll));
@@ -326,18 +331,23 @@
       let rows = []; try { rows = await A.api.list('/reports'); } catch (e) { /* fall back below */ }
       let s = rows.find((r) => String(r.id) === id);
       if (!s && A.lastStatus) s = (A.lastStatus.scans || []).find((r) => String(r.id) === id);
-      const det = await A.api.list('/detections?limit=200');
-      return { s, det };
-    }, ({ s, det }) => {
+      let full = null; try { full = await A.api.get('/scan/' + encodeURIComponent(id)); } catch (e) { /* older scan */ }
+      if (s && full) s = Object.assign({}, s, { paths: full.paths || [] });
+      let own = []; try { own = await A.api.list('/detections?limit=1000&scan_id=' + encodeURIComponent(id)); } catch (e) { /* none */ }
+      const det = own.length ? own : await A.api.list('/detections?limit=200');
+      return { s, det, own: own.length > 0 };
+    }, ({ s, det, own }) => {
       if (!s) { host.append(h('div', { class: 'card' }, C.empty('logs', 'Scan not found', 'This scan is no longer listed.', { label: 'Back to Computer scan', run: () => { location.hash = '#/scan'; } }))); return; }
       const start = new Date(s.started_at).getTime() - 60e3; const end = start + (s.duration_s || 0) * 1000 + 120e3;
-      let items = det.filter((d) => { const t = new Date(d.timestamp).getTime(); return t >= start && t <= end; });
+      let items = own ? det : det.filter((d) => { const t = new Date(d.timestamp).getTime(); return t >= start && t <= end; });
       let approx = false;
       if (!items.length && s.threats) { items = det.slice().sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp)).slice(0, s.threats); approx = true; }
       host.append(
         h('section', { class: 'card edge ' + (s.threats ? 'bad' : 'ok') }, h('div', { class: 'card-body' },
           h('h2', { style: 'font:400 20px var(--font);margin-bottom:12px' }, scanTitle(s)),
           h('dl', { class: 'kv' },
+            (s.paths && s.paths.length) ? h('dt', {}, 'Scanned') : null,
+            (s.paths && s.paths.length) ? h('dd', { class: 'mono', style: 'word-break:break-all' }, s.paths.slice(0, 5).join('\n') + (s.paths.length > 5 ? '\n+' + (s.paths.length - 5) + ' more' : '')) : null,
             h('dt', {}, 'Started'), h('dd', {}, when(s.started_at)),
             h('dt', {}, 'Duration'), h('dd', {}, F.dur(s.duration_s)),
             h('dt', {}, 'Files scanned'), h('dd', { class: 'num' }, F.num(s.files_scanned)),

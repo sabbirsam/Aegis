@@ -309,6 +309,11 @@ class Scanner:
         self.ctx = ctx
         self._jobs: dict[int, _Job] = {}
         self._lock = threading.Lock()
+        try:  # scans that were running when Aegis last stopped can never finish: say so instead of "running"
+            self.ctx.db.execute("UPDATE scans SET status='interrupted', finished=COALESCE(finished, started) "
+                                "WHERE status IN ('running','paused')")
+        except Exception:
+            log.debug("could not close stale scans", exc_info=True)
 
     # -- ctx accessors
     @property

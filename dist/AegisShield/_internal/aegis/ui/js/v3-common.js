@@ -35,6 +35,7 @@
     if (!A.api.mock && NOT_YET.includes(A.currentRoute)) { host.append(C.nextPhase()); return () => {}; }
     const reload = () => { const y = window.scrollY; host.style.minHeight = host.offsetHeight + 'px'; clear(host); return C.load(host, fetcher, (d) => { render(host, d, reload); host.style.minHeight = ''; window.scrollTo(0, y); }); };
     reload();
+    A.redraw = reload;  // live changes (events, actions elsewhere) refresh this page
     return reload;
   };
 

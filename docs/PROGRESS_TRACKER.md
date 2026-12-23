@@ -4,6 +4,44 @@
 Last update: 2026-12-23. Deadline: team session next week.
 
 ## Current state (2026-12-23, late): v0.2.0 feature-complete, installer built for the user to test
+- 2026-12-24 (00:19): FIX "No AI key is working" although 2 keys worked. Cause: per-key timeout 20 s / total 45 s;
+  slow keys (gemini-3.5-flash 18-35 s) used the whole budget, and timeouts were reported as "Could not reach".
+  gemini-2.5-flash and gemini-3-pro-preview now 404 for new users. Now: kinds timeout / model (404, cooled 6 h +
+  toast "AI model not available") / busy (5xx, cooled 60 s); keys whose last call worked are tried first;
+  TIMEOUT_S 30, DEADLINE_S 100; changing a key's model clears its cooldown; Gemini 3 sends thinkingLevel "low"
+  (gemini-3-flash-preview answers in about 2 s). Key dialog: "Recommended" model per provider (gemini-3-flash-preview,
+  claude-opus-5-5, gpt-5-mini, grok-4-fast-non-reasoning, openrouter/auto, qwen2.5); editing shows the saved masked
+  key with "Replace key" instead of an empty field. 753 tests (3 new), installer rebuilt, self-test PASS.
+- 2026-12-23 (23:59): FIX right-click scan froze the app: _bring_to_front set pywebview on_top from a worker thread;
+  WinForms TopMost via pythonnet held the GIL while waiting for the GUI thread -> whole process hung (scan stuck at
+  0 files). Window show/hide/close now pure Win32 via ctypes (ShowWindowAsync / SetForegroundWindow / posted
+  WM_CLOSE); never call pywebview window methods from background threads. Stale "running" scans are marked
+  "interrupted" when the scanner starts. Verified live: --scan-path handoff 160 ms, scan completed, hide to tray,
+  relaunch shows window.
+- 2026-12-23 (night, 3): tray icon (src/aegis/tray.py, ctypes Shell_NotifyIcon; ok/warn/bad/off icons from
+  build/make_icons.py, also the exe + installer icon). Window X / Alt+F4 hide to tray; tray menu Open / Quick
+  scan / Exit; autostart runs `--tray` (now ticked by default); starting Aegis again shows the hidden window
+  (shellscan.submit_show). Defender two-way: marking safe in Aegis adds Defender exclusions via one UAC prompt
+  (plugins/defender.py on_exclusion/flush, synced list kept so only Aegis-added ones are removed; hash ->
+  file paths; restores from Defender quarantine with MpCmdRun -Restore); Defender quarantined/allowed (ThreatStatusID
+  3/4/5, 6) -> Aegis detections "defender"/"defender_allowed" (+ Aegis path exclusion for allowed), checked 8 s
+  after each Aegis detection and every 2 min while open detections exist. AEGIS_NO_DEFENDER_SYNC set by tests and
+  --selftest. UI: every page registers A.redraw (V.page, Threats, Quarantine); data events call A.changed()
+  (debounced, skipped while typing/dialog/bulk). AI: model lists cached per provider (ai.model_cache,
+  GET /ai/models/cache) and "Load models" reuses a saved key for that provider. 747 tests pass.
+- 2026-12-23 (night, 2): Explorer right-click "Scan with Aegis Shield" (files, folders, drives, folder background;
+  installer.iss [Registry] HKA Software\Classes\...\shell\AegisShield.Scan -> AegisShield.exe --scan-path "%1").
+  src/aegis/shellscan.py: each launch drops a request in <data>/inbox and exits (or becomes the app); the app's
+  Inbox thread merges requests arriving within 0.8 s into one custom scan, waits if a scan runs, raises the window,
+  publishes scan.requested (UI opens #/scan on that scan). Drive-root quoting quirk (M:") handled.
+  Windows 11: classic entries are under "Show more options" (a top-level entry needs a signed sparse package /
+  IExplorerCommand: future work).
+  Defender: Windows only turns Defender off for antivirus registered with Security Center (needs Microsoft MVI +
+  signed ELAM driver), so both run. plugins/defender.py reads Get-MpComputerStatus/Get-MpThreat/Detection
+  (read-only, cached 120 s) -> GET /defender, POST /defender/open; Threats page "Microsoft Defender" dialog.
+  The "TrojanDownloader:PowerShell/Ploprolo.K" the user saw was our own test sample (Invoice.pdf.lnk from
+  test_malicious_lnk_is_suspicious, 18:24 run in %TEMP%). Tests now delete samples right after use and the whole
+  .test_tmp after a passing run (conftest pytest_sessionfinish). 745 tests pass.
 - 2026-12-23 (night) perf + bug sweep. Installed app used ~80% of one core at idle: py-spy showed containment
   polling psutil open_files + children + connections for every process every 1.5 s (open_files of all 139 user
   processes = 10.7 s). Fixed: one system-wide net_connections per poll (PsutilApi.all_connections), children
