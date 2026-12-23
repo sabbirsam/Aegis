@@ -23,6 +23,7 @@ __pycache__/
 *.py[co]
 *.egg-info/
 .pytest_cache/
+.test_tmp/
 .mypy_cache/
 .ruff_cache/
 .coverage

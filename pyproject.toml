@@ -16,3 +16,4 @@ where = ["src"]
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
+addopts = "--basetemp=.test_tmp/pytest"  # not %TEMP%: see tests/conftest.py

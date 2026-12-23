@@ -4,6 +4,30 @@
 Last update: 2026-12-23. Deadline: team session next week.
 
 ## Current state (2026-12-23, late): v0.2.0 feature-complete, installer built for the user to test
+- 2026-12-23 (night) perf + bug sweep. Installed app used ~80% of one core at idle: py-spy showed containment
+  polling psutil open_files + children + connections for every process every 1.5 s (open_files of all 139 user
+  processes = 10.7 s). Fixed: one system-wide net_connections per poll (PsutilApi.all_connections), children
+  from the ppid map, open_files under a per-poll budget (watch.files_budget_ms=150, new processes first, then
+  round-robin), AccessDenied pids remembered, loop waits idle_ratio x the poll time after a slow poll. Poll now
+  ~200-300 ms. Behavior lister reads cmdline/username only for new processes; os.getppid cached; devices
+  re-reads drive details only when the drive mask changes or every 15 s (CachedDriveLister).
+  Bugs fixed: /status said "protected" while an enabled module was not running (now "stopped:<module>" cause,
+  realtime = threat, Restart fix restarts a dead module); "Scan removable" missed USB hard disks/SSDs (now uses
+  devices.list_drives external + gentle). Sweep: 52 GET routes (no 5xx), 129 malformed POSTs (no 5xx), 41 UI
+  pages in headless browser (no errors), scan->quarantine->restore+exclude->rescan flow OK. Tests 740 passed.
+- 2026-12-23 (late night): drive scans are "gentle" (Scanner.start(gentle=True)): one reader thread in Windows
+  background mode (low CPU + I/O priority); files changed in the last 5 s are scanned once they settle. Cause found
+  in the user's log: auto-scan of pen drive M: (1088 files, ~2 min, up to 8 parallel readers) while copying.
+  Quarantine page: search, threat and date filters (bulk acts on what is shown); Incidents: search and state filter.
+  Tests now write temp files to .test_tmp/ (tests/conftest.py, --basetemp, build.ps1 self-test TEMP), because the
+  installed Aegis watches %TEMP% and quarantined the test samples into the real data.
+- 2026-12-23 (night): false positive on minified React bundles fixed (base64 counter skips inline media data URIs
+  and single-case lookup tables; real encoded payloads still count). Quarantine (single and bulk) never moves a file
+  inside an exclusion; adding an exclusion settles open detections under it. Missing files close as status "gone"
+  (POST /api/detections/close-missing runs before bulk actions); /api/detections returns open_total; bulk acts on all
+  open detections, not only the 200 loaded. Open in Explorer (POST /api/files/reveal) in the detection drawer and on
+  quarantine rows; "View quarantine" on quarantine toasts. Quiet mode: maximised windows and Aegis's own window no
+  longer count as full screen; no toast, an Overview chip instead. Suite 734 passed, 3 skipped.
 
 - 2026-12-23 (later): version set to 0.2.0 (previous release 0.1.0). Added: AI keys dialog is provider-first
   (Claude, Gemini, OpenAI, OpenRouter, xAI Grok, Local/Ollama/LM Studio), suggested models + "+ Add custom model" +

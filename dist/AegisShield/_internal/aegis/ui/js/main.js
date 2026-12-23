@@ -128,6 +128,7 @@
     if (t === 'status' || t === 'detection' || t === 'quarantine' || t === 'protection' || t === 'scan') refreshStatus();
     if (t === 'scan_progress' || t === 'status') return;
     if (ev.silent) return;
+    if (t === 'quarantine' && A.bulkRunning) return;  // one summary toast at the end of a bulk action instead
     // a detection that waits for a decision gets its own action toast (detection.action_needed): no second toast
     if (t === 'detection' && !/quarantined/i.test(String(ev.title || ''))) return;
     const level = ({ ok: 'ok', warn: 'warn', bad: 'bad', info: 'info', threat: 'bad', error: 'bad' })[ev.level] || (t === 'detection' ? ((String(ev.verdict).toUpperCase() === 'MALICIOUS') ? 'bad' : 'warn') : 'info');
@@ -135,7 +136,8 @@
     C.toast({
       level, title, message: ev.message || ev.detail || '', path: ev.path,
       sticky: t === 'detection' && level === 'bad',
-      action: t === 'detection' ? { label: 'View detections', run: () => { location.hash = '#/tools/threats'; } } : null
+      action: t === 'detection' ? { label: 'View detections', run: () => { location.hash = '#/tools/threats'; } }
+        : t === 'quarantine' ? { label: 'View quarantine', run: () => { location.hash = '#/tools/quarantine'; } } : null
     });
   }
 

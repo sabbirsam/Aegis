@@ -136,6 +136,9 @@ def _user_dirs() -> dict[str, Path]:
     return {n: home / n for n in ("Documents", "Desktop", "Pictures", "Music", "Videos", "Downloads")}
 
 
+from .appcontrol import _parent_pid  # noqa: E402
+
+
 class RansomwareShield:
     def __init__(self, core: Any, *, process_lister: Callable[[], list[dict]] | None = None,
                  open_files_fn: Callable[[int], Iterable[str]] | None = None,
@@ -498,7 +501,7 @@ class RansomwareShield:
         if pid in (0, 4) or pid == os.getpid():
             return True
         try:
-            if pid == os.getppid():
+            if pid == _parent_pid():
                 return True
         except Exception:
             pass

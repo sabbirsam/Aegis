@@ -50,6 +50,12 @@ DEFAULTS = {
     "watch.mass_read_threshold": 25,      # distinct Documents files open within 60 s
     "watch.trusted_every": 10,            # signed programs from Program Files are checked every Nth poll
     "watch.reliable_mode": False,
+    # Listing a process's open files is by far the most expensive check (psutil walks every handle), so each
+    # poll spends at most this much time on it. New programs go first; the rest take turns over later polls.
+    "watch.files_budget_ms": 150,
+    "watch.new_process_s": 60,
+    # The poll never uses more than about 1/(1+N) of a core: after a slow poll it waits N times as long.
+    "watch.idle_ratio": 4,
 }
 FS_AUDIT_GUID = "{0CCE921D-69AE-11D9-BED3-505054503030}"  # "File System" audit subcategory
 
@@ -378,6 +384,12 @@ class Containment:
         self._allowed: set[tuple[str, str]] = set()  # (path, sha) allowed this session
         self._doc_reads: dict[int, dict[str, float]] = {}
         self._ticks = 0
+        self._first_seen: dict[int, float] = {}   # pid -> when first polled
+        self._files_turn: dict[int, int] = {}     # pid -> tick when its open files were last listed
+        self._tick_conns: dict[int, list[dict]] | None = None
+        self._tick_kids: dict[int, list[dict]] | None = None
+        self._files_left = 0.0
+        self.last_tick_s = 0.0
         self._last_record = 0
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -915,7 +927,12 @@ class Containment:
 
     # ------------------------------------------------------------------ polling
     def tick(self) -> list[dict]:
-        """One poll of running programs. Returns incidents opened or updated."""
+        """One poll of running programs. Returns incidents opened or updated.
+
+        Costs are kept flat however many programs run: connections come from one system-wide query, children
+        from the parent ids already in the process list, and open-file listing (the slow part) has a time
+        budget per poll, shared out new programs first, then whoever waited longest."""
+        t0 = time.perf_counter()
         self._ticks += 1
         out: list[dict] = []
         try:
@@ -923,13 +940,35 @@ class Containment:
         except Exception:
             return out
         alive = {p["pid"] for p in procs}
+        now = self.clock()
+        self._tick_conns = None
+        allc = getattr(self.proc, "all_connections", None)
+        if callable(allc):
+            try:
+                self._tick_conns = allc()
+            except Exception:
+                self._tick_conns = None
+        self._tick_kids = None
+        if procs and all("ppid" in p for p in procs):
+            kids: dict[int, list[dict]] = {}
+            for p in procs:
+                if p.get("ppid") is not None and p.get("ppid") != p.get("pid"):
+                    kids.setdefault(p["ppid"], []).append(p)
+            self._tick_kids = kids
+        todo = []
+        every = max(1, int(self._c("watch.trusted_every")))
         for p in procs:
             pid, name, exe = p.get("pid"), p.get("name") or "", p.get("exe") or ""
             if not exe or is_self_or_system(pid, name, exe):
                 continue
+            first = self._first_seen.setdefault(pid, now)
             trusted = self._trusted_install(exe)
-            if trusted and self._ticks % int(self._c("watch.trusted_every")):
+            if trusted and self._ticks % every:
                 continue
+            todo.append((now - first > float(self._c("watch.new_process_s")), self._files_turn.get(pid, -1), pid, name, exe))
+        todo.sort(key=lambda t: (t[0], t[1]))
+        self._files_left = max(0.0, float(self._c("watch.files_budget_ms")) / 1000.0)
+        for _old, _turn, pid, name, exe in todo:
             sha = self.sha(exe)
             if pid not in self._pids_seen:
                 self._pids_seen.add(pid)
@@ -943,11 +982,46 @@ class Containment:
             for r in self._check_process(pid, name, exe, sha):
                 out.append(r)
         self._pids_seen &= alive
+        for d in (self._first_seen, self._files_turn):
+            for gone in [k for k in d if k not in alive]:
+                d.pop(gone, None)
         for gone in [k for k in self._cases if k not in alive]:
             self._cases.pop(gone, None)
             self._doc_reads.pop(gone, None)
         if self._c("watch.reliable_mode"):
             out.extend(self._check_audit_events(procs))
+        self._tick_conns = self._tick_kids = None
+        self.last_tick_s = time.perf_counter() - t0
+        return out
+
+    def _open_files(self, pid: int) -> list[str] | None:
+        """Open files of ``pid`` if this poll's budget allows, else None (it gets its turn on a later poll)."""
+        if self._files_left <= 0:
+            return None
+        t = time.perf_counter()
+        try:
+            files = list(self.proc.open_files(pid))
+        except Exception:
+            files = []
+        self._files_left -= time.perf_counter() - t
+        self._files_turn[pid] = self._ticks
+        return files
+
+    def _connections(self, pid: int) -> list[dict]:
+        if self._tick_conns is not None:
+            return self._tick_conns.get(pid, [])
+        return self.proc.connections(pid)
+
+    def _children(self, pid: int) -> list[dict]:
+        if self._tick_kids is None:
+            return self.proc.children(pid)
+        out, stack, seen = [], [pid], {pid}
+        while stack:
+            for c in self._tick_kids.get(stack.pop(), []):
+                if c["pid"] not in seen:
+                    seen.add(c["pid"])
+                    out.append({"pid": c["pid"], "name": c.get("name") or "", "exe": c.get("exe") or ""})
+                    stack.append(c["pid"])
         return out
 
     def _asset_hit(self, pid: int, name: str, exe: str, target: str) -> dict | None:
@@ -961,7 +1035,7 @@ class Containment:
         out = []
         now = self.clock()
         reads = self._doc_reads.setdefault(pid, {})
-        for f in self.proc.open_files(pid):
+        for f in self._open_files(pid) or []:
             r = self._asset_hit(pid, name, exe, f)
             if r:
                 out.append(r)
@@ -981,7 +1055,7 @@ class Containment:
                                   "Read many documents within a minute (typical of data theft or ransomware)", "high", 60)
             if r:
                 out.append(r)
-        for c in self.proc.connections(pid):
+        for c in self._connections(pid):
             ip, port = str(c.get("ip")), c.get("port")
             if ip.startswith("127.") or ip == "::1":
                 continue
@@ -992,7 +1066,7 @@ class Containment:
                                       "medium", an["weight"], "net")
                 if r:
                     out.append(r)
-        for ch in self.proc.children(pid):
+        for ch in self._children(pid):
             child = os.path.basename(ch.get("exe") or ch.get("name") or "").lower()
             an = self.profiles.observe(exe, sha, "child", child)
             if an:
@@ -1038,11 +1112,14 @@ class Containment:
     def _loop(self) -> None:
         from .realtime import lower_thread_priority
         lower_thread_priority()
-        while not self._stop.wait(float(self._c("watch.poll_s"))):
+        wait = float(self._c("watch.poll_s"))
+        while not self._stop.wait(wait):
             try:
                 self.tick()
             except Exception as exc:
                 self.log("error", "Behaviour containment loop error", {"error": repr(exc)}, key="bc_loop")
+            # Never busy: after a slow poll (many programs, slow disk) wait proportionally longer.
+            wait = max(float(self._c("watch.poll_s")), self.last_tick_s * float(self._c("watch.idle_ratio")))
 
     def start(self) -> None:
         if self._thread is not None:

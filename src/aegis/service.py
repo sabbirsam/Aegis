@@ -112,6 +112,7 @@ class AegisCore:
         self.errors: dict[str, str] = {}
         self._lock = threading.RLock()
         self._started = False
+        self._started_ts = 0.0
         self._toast_times: dict[str, float] = {}
         self._proc = None
         try:
@@ -206,6 +207,7 @@ class AegisCore:
             if self._started:
                 return
             self._started = True
+            self._started_ts = time.time()
         for name in ("realtime", "ransomware", "behavior", "firewall"):
             if self.module_enabled(name):
                 self._start_module(name)
@@ -263,6 +265,8 @@ class AegisCore:
         on = (not self.module_enabled(name)) if on is None else bool(on)
         self.settings.update({"protection": {MODULES[name]: on}})
         if self._started:
+            if on and not self.module_running(name):
+                self._stop_module(name)  # clear a dead worker so start() really starts again
             (self._start_module if on else self._stop_module)(name)
         label = MODULE_LABELS[name]
         self.db.log_event("info" if on else "warning", "protection",
@@ -342,6 +346,7 @@ class AegisCore:
         action = r.get("action") or "none"
         status = "quarantined" if action == "quarantined" else \
             "restricted" if action == "restricted" else \
+            "gone" if action == "gone" else \
             "ignored" if action in ("ignored", "excluded", "restored", "allowed_once") else "open"  # + app control
         return {"id": r["id"], "scan_id": r.get("scan_id"), "path": r.get("path"), "sha256": r.get("sha256"),
                 "verdict": str(r.get("verdict") or "").upper(), "score": r.get("score"),
@@ -362,7 +367,7 @@ class AegisCore:
         elif status == "quarantined":
             sql += " AND action='quarantined'"
         elif status == "ignored":
-            sql += " AND action IN ('ignored','excluded','restored','allowed_once')"
+            sql += " AND action IN ('ignored','excluded','restored','allowed_once','gone')"
         elif status == "restricted":  # app control: kept under a restrict rule
             sql += " AND action='restricted'"
         if q:
@@ -379,8 +384,15 @@ class AegisCore:
         if row.get("action") == "quarantined":
             return self.detection_view(row)
         path = row["path"]
+        from .engine.pipeline import is_excluded_path
+        if is_excluded_path(path, self.settings):
+            # the user excluded this location: never move it, also not through "Quarantine all"
+            self.db.execute("UPDATE detections SET action='excluded' WHERE id=?", (int(det_id),))
+            return {**self.detection_view(self.detection_row(det_id)), "skipped": "excluded"}
         if not os.path.isfile(path):
-            raise FileNotFoundError(path)
+            # nothing left to move: close the record so it stops waiting for a decision
+            self.db.execute("UPDATE detections SET action='gone' WHERE id=?", (int(det_id),))
+            return {**self.detection_view(self.detection_row(det_id)), "skipped": "missing"}
         sha = _sha256(path)
         if row.get("sha256") and sha != row["sha256"]:
             raise ValueError("The file has changed since it was flagged. Run a new scan first.")
@@ -411,7 +423,7 @@ class AegisCore:
             rows = self.db.query("SELECT id, path FROM detections WHERE action IS NULL OR action IN ('none','reported')")
             out["detections_missing"] = [r["id"] for r in rows if r["path"] and not os.path.exists(r["path"])]
         if resolved:
-            rows = self.db.query("SELECT id FROM detections WHERE action IN ('ignored','excluded','restored','allowed_once')")
+            rows = self.db.query("SELECT id FROM detections WHERE action IN ('ignored','excluded','restored','allowed_once','gone')")
             out["detections_resolved"] = [r["id"] for r in rows]
         if quarantine_gone:
             out["quarantine"] = [r["id"] for r in self.quarantine.list()
@@ -441,6 +453,21 @@ class AegisCore:
             self.db.log_event("info", "maintenance", "History cleaned up", counts)
             self.bus.publish("history.cleaned", {"level": "ok", "title": "History cleaned up", "counts": counts})
         return {"applied": bool(apply), "counts": counts}
+
+    def close_missing(self, ids: list[int] | None = None) -> list[int]:
+        """Open detections whose file no longer exists become 'gone' (resolved). ids=None means all open ones."""
+        rows = self.db.query("SELECT id, path FROM detections WHERE action IS NULL OR action IN ('none','reported')")
+        want = None if ids is None else {int(i) for i in ids}
+        gone = [r["id"] for r in rows if (want is None or r["id"] in want) and r["path"]
+                and not os.path.exists(r["path"])]
+        for i in range(0, len(gone), 500):
+            chunk = gone[i:i + 500]
+            self.db.execute(f"UPDATE detections SET action='gone' WHERE id IN ({','.join('?' * len(chunk))})",
+                            tuple(chunk))
+        return gone
+
+    def count_open_detections(self) -> int:
+        return self.db.query("SELECT COUNT(*) AS n FROM detections WHERE action IS NULL OR action IN ('none','reported')")[0]["n"]
 
     def ignore_detection(self, det_id: int) -> dict:
         row = self.detection_row(det_id)
@@ -490,7 +517,20 @@ class AegisCore:
         times.setdefault(eid, time.time())
         self.settings.update({"exclusions": {key: cur}, "meta": {"exclusion_times": times}})
         self.db.log_event("info", "settings", "Exclusion added", {"kind": kind, "value": value})
+        if kind in ("path", "extension"):
+            self._resolve_excluded_detections()
         return {"id": eid, "kind": kind, "value": value, "created_at": iso(times[eid])}
+
+    def _resolve_excluded_detections(self) -> int:
+        """Detections waiting for a decision inside an excluded location are settled as excluded."""
+        from .engine.pipeline import is_excluded_path
+        rows = self.db.query("SELECT id, path FROM detections WHERE action IS NULL OR action IN ('none','reported')")
+        ids = [r["id"] for r in rows if r["path"] and is_excluded_path(r["path"], self.settings)]
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            self.db.execute(f"UPDATE detections SET action='excluded' WHERE id IN ({','.join('?' * len(chunk))})",
+                            tuple(chunk))
+        return len(ids)
 
     def remove_exclusion(self, eid: str) -> bool:
         for it in self.list_exclusions():
@@ -554,6 +594,14 @@ class AegisCore:
                     threat = True
                 causes.append({"code": f"off:{name}", "text": f"{MODULE_LABELS[name]} is turned off",
                                "fix_label": "Turn on", "fix_action": f"enable:{name}"})
+        # Enabled but not actually running (crashed thread, failed start): never report "protected" then.
+        if self._started and time.time() - self._started_ts > 30:
+            for name in ("realtime", "ransomware", "behavior"):
+                if self.module_enabled(name) and self.module(name) is not None and not self.module_running(name):
+                    if name == "realtime":
+                        threat = True
+                    causes.append({"code": f"stopped:{name}", "text": f"{MODULE_LABELS[name]} stopped unexpectedly",
+                                   "fix_label": "Restart", "fix_action": f"enable:{name}"})
         if n_open > n_mal:
             k = n_open - n_mal
             causes.append({"code": "open", "text": f"{k} suspicious file{'s' if k != 1 else ''} waiting for your decision",

@@ -481,3 +481,5 @@ ol.steps, ul.plain { margin: 0; padding-left: 20px; display: grid; gap: var(--s2
 .provgrid button[aria-checked="true"] { border-color: var(--teal); box-shadow: 0 0 0 1px var(--teal); color: var(--teal); }
 .provgrid button:disabled { opacity: .45; cursor: not-allowed; }
 @media (max-width: 560px) { .provgrid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.banner-btns .quietchip { align-self: center; cursor: pointer; border: 0; display: inline-flex; gap: 6px; align-items: center; font: inherit; font-size: var(--t-sm, 14px); }
+.banner-btns .quietchip[hidden] { display: none; }

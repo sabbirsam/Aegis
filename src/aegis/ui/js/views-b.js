@@ -25,8 +25,8 @@
 
     async function load() {
       const qs = Object.keys(f).filter((k) => f[k]).map((k) => k + '=' + encodeURIComponent(f[k])).join('&');
-      let items;
-      try { items = await A.api.list('/detections' + (qs ? '?' + qs : '')); }
+      let items, openTotal = null;
+      try { const res = await A.api.get('/detections' + (qs ? '?' + qs : '')); items = res.items || []; openTotal = res.open_total; }
       catch (e) { clear(listHost); listHost.append(h('div', { class: 'card-body' }, C.errorBox(e, load))); return; }
       clear(listHost);
       if (!items.length) {
@@ -40,10 +40,11 @@
       const sel = A.bulk.selection(openItems, (p) => drawBar(p));
       const drawBar = (picked) => {
         clear(bar);
-        const list = picked.size ? Array.from(picked) : openItems;
-        const what = picked.size ? picked.size + ' selected' : 'All ' + openItems.length + ' that need review';
-        const go = (a) => async () => { if (await A.bulk.detections(list, a)) load(); };
-        if (!openItems.length) return;
+        const total = openTotal != null ? openTotal : openItems.length;
+        const what = picked.size ? picked.size + ' selected' : 'All ' + F.num(total) + ' that need review';
+        /* "all" means every open detection, not just the rows loaded on this page */
+        const go = (a) => async () => { const list = picked.size ? Array.from(picked) : await A.bulk.openDetections(); if (await A.bulk.detections(list, a)) load(); };
+        if (!total) return;
         bar.append(h('b', {}, what), h('button', { class: 'btn sm primary', type: 'button', onclick: go('quarantine') }, 'Quarantine'),
           h('button', { class: 'btn sm', type: 'button', onclick: go('restrict') }, 'Restrict'),
           h('button', { class: 'btn sm', type: 'button', onclick: go('allow_once') }, 'Allow once'),
@@ -73,23 +74,51 @@
       clear(host);
       await C.load(host, () => A.api.list('/quarantine'), render);
     }
-    function render(items) {
-      if (!items.length) { host.append(h('div', { class: 'card' }, C.empty('quarantine', 'Quarantine is empty', 'Files you quarantine, and files removed automatically on a signature match, are kept here until you decide.'))); return; }
-      const bar = h('div', { class: 'row wrap bulkbar', style: 'padding:12px 16px;gap:8px;align-items:center' });
-      const sel = A.bulk.selection(items, (p) => drawBar(p));
-      const drawBar = (picked) => {
-        clear(bar);
-        const list = picked.size ? Array.from(picked) : items;
-        const go = (a) => async () => { if (await A.bulk.quarantine(list, a)) load(); };
-        bar.append(h('b', {}, picked.size ? picked.size + ' selected' : 'All ' + items.length + ' files'),
-          h('button', { class: 'btn sm', type: 'button', onclick: go('restore') }, 'Restore'),
-          h('button', { class: 'btn sm primary', type: 'button', onclick: go('restore_exclude') }, 'Restore and exclude'),
-          h('button', { class: 'btn sm danger', type: 'button', onclick: go('delete') }, 'Delete'),
-          h('span', { class: 'hint' }, picked.size ? '' : 'Tick rows to act on only some of them.'));
-      };
-      drawBar(sel.picked);
-      host.append(h('section', { class: 'card', 'aria-label': 'Quarantined files' }, bar,
-        C.table([
+    const f = { q: '', threat: '', when: '' };
+    function render(all) {
+      if (!all.length) { host.append(h('div', { class: 'card' }, C.empty('quarantine', 'Quarantine is empty', 'Files you quarantine, and files removed automatically on a signature match, are kept here until you decide.'))); return; }
+      /* search and filters work on the loaded list, so typing "index.js" or a folder name narrows it at once */
+      const threats = [...new Set(all.map((r) => r.threat_name || 'Unnamed detection'))].sort();
+      const search = h('input', { class: 'input', id: 'qq', type: 'search', value: f.q, placeholder: 'File name, folder, threat or hash' });
+      const tSel = h('select', { class: 'input', id: 'qt' }, [h('option', { value: '' }, 'All threats')].concat(threats.map((t) => h('option', { value: t, selected: f.threat === t }, t))));
+      const wSel = h('select', { class: 'input', id: 'qw' }, [['', 'Any time'], ['1', 'Last 24 hours'], ['7', 'Last 7 days'], ['30', 'Last 30 days']].map((o) => h('option', { value: o[0], selected: f.when === o[0] }, o[1])));
+      const listHost = h('div');
+      let tm;
+      search.addEventListener('input', () => { clearTimeout(tm); tm = setTimeout(() => { f.q = search.value.trim(); draw(); }, 200); });
+      tSel.addEventListener('change', () => { f.threat = tSel.value; draw(); });
+      wSel.addEventListener('change', () => { f.when = wSel.value; draw(); });
+      const filters = h('div', { class: 'filters' },
+        h('div', { class: 'field search' }, h('label', { for: 'qq' }, 'Search'), search),
+        h('div', { class: 'field' }, h('label', { for: 'qt' }, 'Threat'), tSel),
+        h('div', { class: 'field' }, h('label', { for: 'qw' }, 'Quarantined'), wSel));
+      host.append(h('section', { class: 'card', 'aria-label': 'Quarantined files' }, filters, listHost));
+
+      function matches(r) {
+        if (f.threat && (r.threat_name || 'Unnamed detection') !== f.threat) return false;
+        if (f.when && Date.now() - new Date(r.quarantined_at || r.timestamp).getTime() > Number(f.when) * 86400e3) return false;
+        if (!f.q) return true;
+        const hay = (path(r) + ' ' + (r.threat_name || '') + ' ' + (r.sha256 || '')).toLowerCase();
+        return f.q.toLowerCase().split(/\s+/).every((w) => hay.includes(w));
+      }
+      function draw() {
+        clear(listHost);
+        const items = all.filter(matches);
+        const filtered = items.length !== all.length;
+        if (!items.length) { listHost.append(C.empty('search', 'No matches', 'Nothing in quarantine matches. Clear the search or filters to see all ' + all.length + ' files.')); return; }
+        const bar = h('div', { class: 'row wrap bulkbar', style: 'padding:12px 16px;gap:8px;align-items:center' });
+        const sel = A.bulk.selection(items, (p) => drawBar(p));
+        const drawBar = (picked) => {
+          clear(bar);
+          const list = picked.size ? Array.from(picked) : items;
+          const go = (a) => async () => { if (await A.bulk.quarantine(list, a)) load(); };
+          bar.append(h('b', {}, picked.size ? picked.size + ' selected' : filtered ? 'All ' + items.length + ' shown (of ' + all.length + ')' : 'All ' + items.length + ' files'),
+            h('button', { class: 'btn sm', type: 'button', onclick: go('restore') }, 'Restore'),
+            h('button', { class: 'btn sm primary', type: 'button', onclick: go('restore_exclude') }, 'Restore and exclude'),
+            h('button', { class: 'btn sm danger', type: 'button', onclick: go('delete') }, 'Delete'),
+            h('span', { class: 'hint' }, picked.size ? '' : filtered ? 'Acts only on the files shown.' : 'Tick rows to act on only some of them.'));
+        };
+        drawBar(sel.picked);
+        listHost.append(bar, C.table([
           sel.col,
           { h: 'Original path', render: (r) => h('div', {}, h('div', { class: 'cell-main' }, r.threat_name || 'Unnamed detection'), h('div', { class: 'cell-path', title: path(r) }, path(r))) },
           { h: 'SHA-256', cls: 'col-hash', render: (r) => h('span', { class: 'mono t2', title: r.sha256 }, F.short(r.sha256)) },
@@ -98,8 +127,11 @@
           { h: '', cls: 'r', render: (r) => h('div', { class: 'acts' },
             h('button', { class: 'btn sm', title: 'Restore', 'aria-label': 'Restore ' + (r.threat_name || ''), onclick: () => restore(r) }, icon('restore', 14), h('span', { class: 'lbl' }, 'Restore')),
             h('button', { class: 'btn sm', title: 'Restore to', 'aria-label': 'Restore to another folder', onclick: () => restoreTo(r) }, icon('folder', 14), h('span', { class: 'lbl' }, 'Restore to…')),
+            h('button', { class: 'btn sm', title: 'Open the original folder in Explorer', 'aria-label': 'Open original folder in Explorer', onclick: (e) => { e.stopPropagation(); C.reveal(path(r)); } }, icon('ext', 14), h('span', { class: 'lbl' }, 'Open folder')),
             h('button', { class: 'btn sm', title: 'Delete', 'aria-label': 'Delete ' + (r.threat_name || ''), onclick: () => del(r) }, icon('trash', 14), h('span', { class: 'lbl' }, 'Delete'))) }
-        ], items, { caption: 'Quarantined files' })));
+        ], items, { caption: 'Quarantined files' }));
+      }
+      draw();
     }
     const path = (r) => r.original_path || r.path || '';
     const facts = (r) => C.fileFacts(path(r), r.sha256, [h('dt', {}, 'Threat'), h('dd', {}, r.threat_name || '–')]);

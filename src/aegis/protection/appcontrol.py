@@ -152,12 +152,25 @@ def is_system_path(path: str) -> bool:
     return any(is_under(p, r) for r in _system_roots())
 
 
+_PPID: list = []
+
+
+def _parent_pid() -> int | None:
+    # os.getppid() is a slow system call on Windows and our parent never changes: ask once.
+    if not _PPID:
+        try:
+            _PPID.append(os.getppid())
+        except Exception:
+            _PPID.append(None)
+    return _PPID[0]
+
+
 def is_self_or_system(pid: int | None, name: str = "", exe: str = "") -> bool:
     """Processes that must never be suspended, killed or contained: OS core, security products, Aegis itself."""
     if pid is None or pid <= 4 or pid == os.getpid():
         return True
     try:
-        if pid == os.getppid():
+        if pid == _parent_pid():
             return True
     except Exception:
         pass
@@ -196,6 +209,19 @@ class PsutilApi:
         except Exception:
             return []
 
+    def all_connections(self) -> dict[int, list[dict]]:
+        """Remote endpoints of every process from ONE system-wide query (about 1 ms, versus
+        about 120 ms when asked process by process)."""
+        import psutil
+        out: dict[int, list[dict]] = {}
+        try:
+            for c in psutil.net_connections(kind="inet"):
+                if c.raddr and c.pid:
+                    out.setdefault(c.pid, []).append({"ip": c.raddr[0], "port": c.raddr[1], "status": c.status})
+        except Exception:
+            pass
+        return out
+
     def children(self, pid: int) -> list[dict]:
         import psutil
         out = []
@@ -209,10 +235,26 @@ class PsutilApi:
             pass
         return out
 
+    _denied: dict[int, float] = {}   # pid -> create time, for processes Windows will not let us inspect
+
     def open_files(self, pid: int) -> list[str]:
+        """Files ``pid`` has open. Slow (tens to hundreds of ms per process), so callers budget it. A process
+        that refused once (protected or elevated) is not asked again: the refusal costs as much as an answer."""
         import psutil
         try:
-            return [f.path for f in psutil.Process(pid).open_files()]
+            p = psutil.Process(pid)
+            ct = p.create_time()
+        except Exception:
+            return []
+        if self._denied.get(pid) == ct:
+            return []
+        try:
+            return [f.path for f in p.open_files()]
+        except psutil.AccessDenied:
+            if len(self._denied) > 2000:
+                self._denied.clear()
+            self._denied[pid] = ct
+            return []
         except Exception:
             return []
 

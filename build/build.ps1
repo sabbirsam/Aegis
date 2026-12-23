@@ -31,9 +31,15 @@ Copy-Item (Join-Path $root "extension") $extDst -Recurse
 if (-not (Test-Path (Join-Path $extDst "manifest.json"))) { throw "extension not copied" }
 
 # Verify: the windowed exe has no console, so ask it to write the result to a file.
-$out = Join-Path $env:TEMP "aegis-selftest.json"
+# The self-test writes test samples to its temp folder: keep them out of %TEMP%, which an installed Aegis watches.
+$stTmp = Join-Path $root ".test_tmp\selftest"
+New-Item -ItemType Directory -Force $stTmp | Out-Null
+$oldTemp, $oldTmp = $env:TEMP, $env:TMP
+$env:TEMP = $stTmp; $env:TMP = $stTmp
+$out = Join-Path $stTmp "aegis-selftest.json"
 Remove-Item $out -ErrorAction SilentlyContinue
 $p = Start-Process -FilePath $exe -ArgumentList @("--selftest", "--out", $out) -Wait -PassThru -WindowStyle Hidden
+$env:TEMP, $env:TMP = $oldTemp, $oldTmp
 $json = if (Test-Path $out) { Get-Content $out -Raw } else { "" }
 Write-Host $json
 if ($p.ExitCode -ne 0 -or $json -notmatch '"result":\s*"PASS"') { throw "exe self-test FAILED (exit $($p.ExitCode))" }

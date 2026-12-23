@@ -167,3 +167,24 @@ def test_discovery_helpers_do_not_crash():
     assert isinstance(sc.running_process_exes(), list)
     assert isinstance(sc.fixed_drives(), list)
     assert sc.is_protected(os.path.join(os.environ.get("SystemRoot", "C:\\Windows"), "x.dll"))
+
+
+def test_gentle_scan_waits_for_files_being_written(ctx, tmp_path, monkeypatch):
+    """Removable drives: one reader, and a file still changing is checked only once it settles."""
+    monkeypatch.setattr(sc, "STABLE_S", 0.6)
+    root = mk(tmp_path, {"old.txt": b"a", "new.txt": b"b"})
+    past = time.time() - 60
+    os.utime(os.path.join(root, "old.txt"), (past, past))
+    seen = []
+    monkeypatch.setattr(sc, "analyze_file", lambda p, s, sigdb=None: (seen.append((os.path.basename(p), time.time())),
+                                                                      fake_analyze(p, s, sigdb))[1])
+    s = sc.Scanner(ctx)
+    t0 = time.time()
+    sid = s.start("custom", [root], gentle=True)
+    assert s.wait(sid, 20)
+    names = [n for n, _ in seen]
+    assert sorted(names) == ["new.txt", "old.txt"]          # nothing is skipped for good
+    assert names[0] == "old.txt"                             # the settled file first
+    new_at = dict(seen)["new.txt"]
+    assert new_at - os.path.getmtime(os.path.join(root, "new.txt")) >= 0.6  # checked only after it settled
+    assert s.get_status(sid)["files_scanned"] == 2 and time.time() - t0 < 10

@@ -10,18 +10,32 @@
   const base = (p) => String(p || '').split(/[\\/]/).pop();
 
   /* Run fn over items one by one with a live progress toast; summary at the end. */
-  async function run(items, verb, fn) {
+  async function run(items, verb, fn, extra) {
     const key = 'bulk:' + Date.now();
-    const failed = [];
+    const failed = []; const skipped = [];
+    A.bulkRunning = true;
+    try {
     for (let i = 0; i < items.length; i++) {
       C.toast({ key, level: 'info', sticky: true, title: verb + '...', message: (i + 1) + ' of ' + items.length });
-      try { await fn(items[i]); } catch (e) { failed.push({ item: items[i], error: (e && e.message) || String(e) }); }
+      try { const r = await fn(items[i]); if (r && r.skipped) skipped.push({ item: items[i], why: r.skipped }); }
+      catch (e) { failed.push({ item: items[i], error: (e && e.message) || String(e) }); }
     }
-    const ok = items.length - failed.length;
-    C.toast({ key, level: failed.length ? 'warn' : 'ok', title: verb + ': ' + ok + ' of ' + items.length + ' done',
-      message: failed.length ? failed.slice(0, 3).map((f) => base(f.item.path || f.item.original_path) + ': ' + f.error).join('\n') + (failed.length > 3 ? '\n(and ' + (failed.length - 3) + ' more)' : '') : '' });
+    } finally { setTimeout(() => { A.bulkRunning = false; }, 1500); }  // late events from the last items stay quiet
+    const ok = items.length - failed.length - skipped.length;
+    const notes = [];
+    const gone = skipped.filter((x) => x.why === 'missing').length + (extra && extra.gone || 0);
+    const excl = skipped.filter((x) => x.why === 'excluded').length;
+    if (gone) notes.push(gone + ' record' + (gone === 1 ? '' : 's') + ' closed: the file no longer exists.');
+    if (excl) notes.push(excl + ' skipped: inside an excluded location.');
+    if (failed.length) notes.push(failed.slice(0, 3).map((f) => base(f.item.path || f.item.original_path) + ': ' + f.error).join('\n') + (failed.length > 3 ? '\n(and ' + (failed.length - 3) + ' more)' : ''));
+    const toQ = /quarantin/i.test(verb) && ok > 0;
+    C.toast({ key, level: failed.length ? 'warn' : 'ok', title: verb + ': ' + ok + ' done' + (failed.length ? ', ' + failed.length + ' failed' : ''),
+      message: notes.join('\n') + (toQ ? (notes.length ? '\n' : '') + 'Find them under Tools, Quarantine, where you can restore any of them.' : ''),
+      sticky: toQ || !!failed.length,
+      actions: toQ ? [{ label: 'View quarantine', kind: 'primary', run: () => { location.hash = '#/tools/quarantine'; } }] : undefined });
     if (A.refreshStatus) A.refreshStatus();
     if (A.redraw) A.redraw();
+    A.bulk.refreshGroupToast();
     return { ok, failed };
   }
 
@@ -54,17 +68,31 @@
     async detections(items, action) {
       items = (items || []).filter((r) => r && r.id != null);
       if (!items.length) { C.toast({ level: 'info', title: 'Nothing selected' }); return false; }
+      /* records of files that no longer exist cannot be acted on: close them in one step first */
+      let gone = 0;
+      try {
+        const r = await A.api.post('/detections/close-missing', { ids: items.map((x) => x.id) });
+        const closed = new Set(r.closed || []); gone = closed.size;
+        if (gone) items = items.filter((x) => !closed.has(x.id));
+      } catch (e) { /* older backend: the per-item calls still work */ }
+      if (!items.length) {
+        C.toast({ level: 'ok', title: gone + ' record' + (gone === 1 ? '' : 's') + ' closed', message: 'The files no longer exist, so there was nothing left to decide.' });
+        if (A.refreshStatus) A.refreshStatus(); if (A.redraw) A.redraw(); A.bulk.refreshGroupToast();
+        return true;
+      }
+      const extra = { gone };
       const n = items.length; const pathOf = (r) => r.path || '';
+      const goneNote = gone ? h('p', { class: 'hint' }, gone + ' other record' + (gone === 1 ? ' was' : 's were') + ' closed because the file no longer exists.') : null;
       if (action === 'quarantine') {
-        if (!(await C.dialog({ title: 'Quarantine ' + n + ' file' + (n === 1 ? '' : 's') + '?', body: [h('p', { class: 't2' }, 'They are moved to quarantine, where nothing can run. You can restore them later.'), fileList(items, pathOf)],
+        if (!(await C.dialog({ title: 'Quarantine ' + n + ' file' + (n === 1 ? '' : 's') + '?', body: [h('p', { class: 't2' }, 'They are moved to quarantine, where nothing can run. Files inside an excluded location are skipped. You can restore them later.'), goneNote, fileList(items, pathOf)],
           actions: [{ label: 'Cancel', value: false, autofocus: true }, { label: 'Quarantine all', kind: 'primary', value: true }] }))) return false;
-        await run(items, 'Quarantining', (r) => A.api.post('/detections/' + enc(r.id) + '/quarantine'));
+        await run(items, 'Quarantining', (r) => A.api.post('/detections/' + enc(r.id) + '/quarantine'), extra);
         return true;
       }
       if (action === 'allow_once') {
         if (!(await C.dialog({ title: 'Allow ' + n + ' file' + (n === 1 ? '' : 's') + ' once?', body: [h('p', { class: 't2' }, 'They may run until Aegis restarts. After that they are checked again.'), fileList(items, pathOf)],
           actions: [{ label: 'Cancel', value: false, autofocus: true }, { label: 'Allow all once', kind: 'primary', value: true }] }))) return false;
-        await run(items, 'Allowing once', (r) => A.api.post('/detections/' + enc(r.id) + '/allow-once'));
+        await run(items, 'Allowing once', (r) => A.api.post('/detections/' + enc(r.id) + '/allow-once'), extra);
         return true;
       }
       if (action === 'restrict') {
@@ -74,7 +102,7 @@
           body: [h('p', { class: 't2' }, 'They can still run, with these limits. Everything they do is logged under Restricted apps. Restricting reduces risk; it does not make a harmful program safe.'), fileList(items, pathOf), net, file],
           actions: [{ label: 'Cancel', value: null, autofocus: true }, { label: 'Restrict all', kind: 'primary', value: (d) => ({ network: d.querySelector('input[name=bnet]:checked').value, file_access: d.querySelector('input[name=bfile]:checked').value }) }] });
         if (!rule) return false;
-        await run(items, 'Restricting', (r) => A.api.post('/detections/' + enc(r.id) + '/restrict', rule));
+        await run(items, 'Restricting', (r) => A.api.post('/detections/' + enc(r.id) + '/restrict', rule), extra);
         return true;
       }
       if (action === 'exclude') {
@@ -82,9 +110,9 @@
         if (!c) return false;
         if (c.kind === 'folder') {
           await addFolderExclusions(c.dirs);
-          await run(items, 'Excluding', (r) => A.api.post('/detections/' + enc(r.id) + '/ignore'));
+          await run(items, 'Excluding', (r) => A.api.post('/detections/' + enc(r.id) + '/ignore'), extra);
         } else {
-          await run(items, 'Excluding', (r) => A.api.post('/detections/' + enc(r.id) + '/exclude', { kind: c.kind }));
+          await run(items, 'Excluding', (r) => A.api.post('/detections/' + enc(r.id) + '/exclude', { kind: c.kind }), extra);
         }
         return true;
       }
@@ -124,7 +152,13 @@
 
     /* all detections that still wait for a decision */
     async openDetections() {
-      return (await A.api.list('/detections?status=open&limit=500')).filter((d) => (d.status || 'open') === 'open');
+      const all = [];
+      for (let off = 0; off < 100000; off += 1000) {
+        const page = await A.api.list('/detections?status=open&limit=1000&offset=' + off);
+        all.push(...page);
+        if (page.length < 1000) break;
+      }
+      return all.filter((d) => (d.status || 'open') === 'open');
     },
 
     /* a selection checkbox column + header "select all" for C.table */

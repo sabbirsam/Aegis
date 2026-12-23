@@ -33,7 +33,7 @@
     'detection.action_needed': (d) => {
       const id = enc(d.detection_id); const has = d.actions || ['quarantine', 'restrict', 'allow_once', 'exclude'];
       const all = {
-        quarantine: { label: 'Quarantine', kind: 'primary', run: async () => { await A.api.post('/detections/' + id + '/quarantine'); C.toast({ level: 'ok', title: 'Moved to quarantine', message: d.name }); } },
+        quarantine: { label: 'Quarantine', kind: 'primary', run: async () => { await A.api.post('/detections/' + id + '/quarantine'); C.toast({ level: 'ok', title: 'Moved to quarantine', message: d.name, action: { label: 'View quarantine', run: () => { location.hash = '#/tools/quarantine'; } } }); } },
         restrict: { label: 'Restrict', run: () => C.restrictDetection(d.detection_id, d.path) },
         allow_once: { label: 'Allow once', run: async () => { await A.api.post('/detections/' + id + '/allow-once'); C.toast({ level: 'info', title: 'Allowed once', message: d.name }); } },
         exclude: { label: 'Exclude', run: async () => {
@@ -55,7 +55,8 @@
           if (!(await C.confirm({ title: 'Restore this file?', message: 'It goes back to its original location and can run again.', facts: C.fileFacts(d.path, d.sha256), confirm: 'Restore' }))) return false;
           await A.api.post('/quarantine/' + enc(d.quarantine_id) + '/restore', {}); C.toast({ level: 'ok', title: 'File restored', path: d.path });
         } },
-        { label: 'Restore and restrict', run: () => C.restrictDetection(d.detection_id, d.path) }
+        { label: 'Restore and restrict', run: () => C.restrictDetection(d.detection_id, d.path) },
+        { label: 'View quarantine', kind: 'quiet', run: () => { location.hash = '#/tools/quarantine'; } }
       ] });
     },
     'appcontrol.blocked': (d) => {
@@ -92,7 +93,8 @@
     'web.blocked': (d) => info(d.level === 'bad' ? 'bad' : 'warn', d.title || 'Website blocked', d.message || d.host || d.url, '#/tools/browser', 'Open', d.path),
     'mail.threat': (d) => info('bad', 'Email threat found', d.reason || d.message || d.name, '#/tools/mail', 'Open', d.path),
     'vault.breach_found': (d) => info('bad', d.title || 'Password found in a leak', d.message || ((d.site || 'A saved login') + ' uses a leaked password. Change it.'), '#/tools/breach'),
-    'performance.mode': (d) => { const on = d.quiet != null ? !!d.quiet : d.mode === 'quiet'; info('info', d.title || (on ? 'Quiet mode on' : 'Quiet mode off'), d.message || d.reason || '', '#/tools/quiet'); }
+    /* no toast: it switches by itself (full screen, busy CPU) and would keep popping up. The Overview chip shows it. */
+    'performance.mode': (d) => { const on = d.quiet != null ? !!d.quiet : d.mode === 'quiet'; A.setQuiet && A.setQuiet({ quiet: on, reasons: d.reasons || [] }); }
   };
 
   A.topic = function (name, payload) {

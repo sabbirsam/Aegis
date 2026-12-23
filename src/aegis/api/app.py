@@ -320,12 +320,14 @@ def create_app(core: AegisCore, token: str, ui_path: Path | None = None) -> Fast
         paths = body.get("paths")
         # UI "Advanced scans": removable media and startup items run as custom scans over those locations.
         # ignore_exclusions is accepted but not honoured yet (exclusions always apply, the safer default).
+        gentle = False
         if kind == "removable":
-            import psutil
-            paths = [p.mountpoint for p in psutil.disk_partitions(all=False) if "removable" in (p.opts or "").lower()]
+            # USB sticks and SD cards, and also USB/Thunderbolt hard disks and SSDs, which Windows calls "fixed".
+            from ..protection.devices import list_drives
+            paths = [d["root"] for d in list_drives() if d.get("external") and d.get("ready")]
             if not paths:
-                raise ApiError(422, "no_removable", "No removable drive is connected.")
-            kind = "custom"
+                raise ApiError(422, "no_removable", "No USB drive, memory card or external disk is connected.")
+            kind, gentle = "custom", True  # do not slow down copying to or from the drive
         elif kind == "startup":
             from ..engine.scanner import startup_roots
             paths = [p for p, _meta in startup_roots() if os.path.exists(p)][:50]
@@ -344,7 +346,7 @@ def create_app(core: AegisCore, token: str, ui_path: Path | None = None) -> Fast
         if active:
             raise ApiError(409, "scan_running", f"A scan is already running (#{active[0]}).")
         try:
-            sid = core.scanner.start(kind, paths)
+            sid = core.scanner.start(kind, paths, gentle=True) if gentle else core.scanner.start(kind, paths)
         except ValueError as e:
             raise ApiError(422, "invalid_scan", str(e))
         return {"scan_id": sid, "id": sid}
@@ -377,7 +379,36 @@ def create_app(core: AegisCore, token: str, ui_path: Path | None = None) -> Fast
     def detections(verdict: str | None = None, status: str | None = None, q: str | None = None,
                    limit: int = Query(200, ge=1, le=1000), offset: int = Query(0, ge=0)):
         items = core.list_detections(verdict, status, q, limit, offset)
-        return {"items": items, "total": len(items)}
+        return {"items": items, "total": len(items), "open_total": core.count_open_detections()}
+
+    @api.post("/detections/close-missing")
+    def det_close_missing(body: dict = Body(default={})):
+        ids = body.get("ids")
+        if ids is not None and (not isinstance(ids, list) or not all(isinstance(i, int) for i in ids)):
+            raise ApiError(422, "invalid_request", "ids must be a list of numbers.")
+        closed = core.close_missing(ids)
+        return {"closed": closed, "count": len(closed)}
+
+    @api.post("/files/reveal")
+    def reveal(body: dict = Body(default={})):
+        """Show a file in Windows Explorer (selected), or its folder when the file is gone."""
+        raw = body.get("path")
+        if not isinstance(raw, str) or not raw.strip() or '"' in raw or len(raw) > 2000:
+            raise ApiError(422, "invalid_path", "Give a file or folder path.")
+        p = os.path.normpath(os.path.expandvars(raw.strip()))
+        if not os.path.isabs(p):
+            raise ApiError(422, "invalid_path", "Give a full path.")
+        target, select = (p, True) if os.path.exists(p) else (os.path.dirname(p), False)
+        while target and not os.path.isdir(target) and os.path.dirname(target) != target and not select:
+            target = os.path.dirname(target)  # nearest folder that still exists
+        if not target or not os.path.exists(target):
+            raise ApiError(404, "not_found", "Neither the file nor its folder exists any more.")
+        if os.name == "nt":
+            import subprocess
+            cmd = f'explorer.exe /select,"{target}"' if select and os.path.isfile(target) else f'explorer.exe "{target}"'
+            subprocess.Popen(cmd)
+        return {"ok": True, "opened": target, "selected": bool(select and os.path.isfile(target)),
+                "exact": target == p}
 
     def _det_action(did: str, fn, *a):
         try:

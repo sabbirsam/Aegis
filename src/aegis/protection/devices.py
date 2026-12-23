@@ -97,6 +97,36 @@ def list_drives() -> list[dict]:
     return out
 
 
+class CachedDriveLister:
+    """``list_drives`` asks each drive for its bus, label and size, which is real I/O on a USB stick in the
+    middle of a copy. Ask again only when a drive letter appears or goes away, or every ``refresh_s``
+    seconds (so a card inserted into an already-present reader is still noticed)."""
+
+    def __init__(self, lister: Callable[[], list[dict]] = list_drives, refresh_s: float = 15.0,
+                 mask_fn: Callable[[], int] | None = None, clock: Callable[[], float] = time.monotonic):
+        self.lister, self.refresh_s, self.clock = lister, refresh_s, clock
+        self.mask_fn = mask_fn or _logical_drives
+        self._mask: int | None = None
+        self._at = 0.0
+        self._cache: list[dict] = []
+
+    def __call__(self) -> list[dict]:
+        mask = self.mask_fn()
+        now = self.clock()
+        if mask != self._mask or mask is None or now - self._at >= self.refresh_s:
+            self._cache = self.lister()
+            self._mask, self._at = mask, now
+        return [dict(d) for d in self._cache]
+
+
+def _logical_drives() -> int | None:
+    try:
+        import ctypes
+        return int(ctypes.windll.kernel32.GetLogicalDrives())
+    except Exception:
+        return None
+
+
 def eject_drive(root: str) -> bool:
     """Ask Windows to eject (same as "Eject" in Explorer). Fails when files on it are open."""
     import subprocess
@@ -119,7 +149,7 @@ class DeviceGuard:
         self.core = core
         self.settings = getattr(core, "settings", None)
         self.log = _SafeLog(core, MODULE)
-        self.lister = drive_lister or list_drives
+        self.lister = drive_lister or CachedDriveLister()
         if proc_api is None:
             from .appcontrol import PsutilApi
             proc_api = PsutilApi()
@@ -231,7 +261,10 @@ class DeviceGuard:
                 return dict(st)
             if self._c("devices.block_programs"):
                 self.pending.add(root)
-            sid = self.core.scanner.start("custom", [root])
+            try:  # gentle: one reader at background priority, so copying to the drive is not slowed down
+                sid = self.core.scanner.start("custom", [root], gentle=True)
+            except TypeError:
+                sid = self.core.scanner.start("custom", [root])
             st.update(status="scanning", scan_id=sid, threats=0, files=0)
         self.log("info", f"Scanning drive {root}", {"root": root, "scan_id": sid, "reason": reason})
         self.log.publish("device.scanning", {"root": root, "label": st.get("label", ""), "scan_id": sid,

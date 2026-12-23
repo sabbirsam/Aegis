@@ -243,13 +243,25 @@ class BehaviorMonitor:
     def _c(self, key: str) -> Any:
         return cfg(self.settings, f"behavior.{key}", DEFAULTS[key])
 
-    @staticmethod
-    def _default_process_lister() -> list[dict]:
+    def _default_process_lister(self) -> list[dict]:
+        """Cheap facts for every process; command line and user (slow: they open each process) only for
+        processes this monitor has not analysed yet, since only those are analysed."""
         import psutil
         out = []
-        for p in psutil.process_iter(["pid", "ppid", "name", "exe", "cmdline", "create_time", "username"]):
+        seen = self._seen
+        for p in psutil.process_iter(["pid", "ppid", "name", "exe", "create_time"]):
             try:
-                out.append(dict(p.info))
+                info = dict(p.info)
+                if (info.get("pid"), info.get("create_time") or 0.0) not in seen:
+                    try:
+                        info["cmdline"] = p.cmdline()
+                    except Exception:
+                        info["cmdline"] = None
+                    try:
+                        info["username"] = p.username()
+                    except Exception:
+                        info["username"] = None
+                out.append(info)
             except Exception:
                 continue
         return out

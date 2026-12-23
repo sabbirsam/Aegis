@@ -228,11 +228,38 @@ def fixed_drives(include_removable: bool = False, include_network: bool = False)
 
 # ---- scan job -----------------------------------------------------------------------
 
+STABLE_S = 5.0          # gentle scans: a file changed this recently is probably still being copied
+STABLE_WAIT_MAX_S = 120.0
+
+
+def background_thread() -> bool:
+    """Put the calling thread in Windows background mode: low CPU *and* low disk I/O priority, so a user's own copy
+    to the same drive always goes first. No-op elsewhere."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        k = ctypes.windll.kernel32
+        k.GetCurrentThread.restype = ctypes.c_void_p
+        k.SetThreadPriority.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        return bool(k.SetThreadPriority(k.GetCurrentThread(), 0x00010000))  # THREAD_MODE_BACKGROUND_BEGIN
+    except Exception:
+        return False
+
+
+def _recently_changed(path: str) -> bool:
+    try:
+        return time.time() - os.stat(path).st_mtime < STABLE_S
+    except OSError:
+        return False
+
+
 class _Job:
-    def __init__(self, scan_id: int, kind: str, paths: list[str]):
+    def __init__(self, scan_id: int, kind: str, paths: list[str], gentle: bool = False):
         self.id = scan_id
         self.kind = kind
         self.paths = paths
+        self.gentle = gentle  # removable drives: one reader, background I/O priority, skip files being written
         self.status = "running"
         self.started = time.time()
         self.t0 = time.monotonic()
@@ -301,14 +328,14 @@ class Scanner:
                 log.exception("publish failed")
 
     # -- public API
-    def start(self, kind: str, paths: list[str] | None = None) -> int:
+    def start(self, kind: str, paths: list[str] | None = None, gentle: bool = False) -> int:
         if kind not in ("quick", "full", "custom"):
             raise ValueError(f"unknown scan kind {kind!r}")
         if kind == "custom" and not paths:
             raise ValueError("custom scan requires paths")
         cur = self.db.execute("INSERT INTO scans(kind,started,status,paths) VALUES(?,?,?,?)",
                               (kind, time.time(), "running", json.dumps(paths or [])))
-        job = _Job(cur.lastrowid, kind, list(paths or []))
+        job = _Job(cur.lastrowid, kind, list(paths or []), gentle=gentle)
         with self._lock:
             self._jobs[job.id] = job
         t = threading.Thread(target=self._run, args=(job,), name=f"aegis-scan-{job.id}", daemon=True)
@@ -473,10 +500,14 @@ class Scanner:
         ex_paths, ex_exts, ex_hashes = self._exclusions()
         max_bytes = int((self.settings.get("scan.max_file_mb", 100) or 100) * 1024 * 1024)
         q: queue.Queue = queue.Queue(maxsize=QUEUE_MAX)
-        nworkers = max(2, min(8, (os.cpu_count() or 2)))
+        # several parallel readers are fast on an SSD but stall a USB stick that the user is also copying to
+        nworkers = 1 if job.gentle else max(2, min(8, (os.cpu_count() or 2)))
         seen: set[str] = set()
+        busy: list[str] = []  # gentle: files still being written when first seen; checked once they settle
 
         def producer() -> None:
+            if job.gentle:
+                background_thread()
             try:
                 for root, opts in self._plan(job):
                     if job.cancel.is_set():
@@ -520,6 +551,8 @@ class Scanner:
                                     pass
 
         def worker() -> None:
+            if job.gentle:
+                background_thread()
             while True:
                 f = q.get()
                 if f is None:
@@ -528,6 +561,9 @@ class Scanner:
                     continue  # drain
                 job.run.wait()
                 if job.cancel.is_set():
+                    continue
+                if job.gentle and _recently_changed(f):
+                    busy.append(f)  # do not open a file in the middle of the user's copy
                     continue
                 self._scan_one(job, f, max_bytes, ex_hashes)
                 self._emit_progress(job)
@@ -541,6 +577,25 @@ class Scanner:
         for w in workers:
             w.join()
         pt.join(timeout=5)
+        if busy and not job.cancel.is_set():
+            background_thread() if job.gentle else None
+            deadline = time.monotonic() + STABLE_WAIT_MAX_S
+            pending = list(busy)
+            while pending and not job.cancel.is_set():
+                ready = [f for f in pending if not _recently_changed(f)]
+                for f in ready:
+                    job.run.wait()
+                    if job.cancel.is_set():
+                        break
+                    self._scan_one(job, f, max_bytes, ex_hashes)
+                    self._emit_progress(job)
+                pending = [f for f in pending if f not in ready]
+                if pending:
+                    if time.monotonic() >= deadline:
+                        for f in pending:  # still changing after two minutes: check it as it is now
+                            self._scan_one(job, f, max_bytes, ex_hashes)
+                        break
+                    job.cancel.wait(1.0)
         self._emit_progress(job, force=True)
 
     def _scan_one(self, job: _Job, path: str, max_bytes: int, ex_hashes: set[str]) -> None:

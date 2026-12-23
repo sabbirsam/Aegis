@@ -106,8 +106,10 @@
     function problems(status) {
       const ps = plist(status);
       const btns = bannerButtons(status);
-      if (!ps.length && !btns) return h('div');
-      return h('div', {}, btns,
+      const chip = A.quietChip();
+      const row = btns || chip ? h('div', { class: 'banner-btns' }, btns ? Array.from(btns.childNodes) : null, chip) : null;
+      if (!ps.length && !row) return h('div');
+      return h('div', {}, row,
         ps.length ? h('div', { class: 'problem' }, ps.map((p) => h('article', { class: 'pcard' + (p.level === 'warn' ? ' warn' : '') },
           icon('warn', 24),
           h('div', {}, h('h3', {}, p.title), p.text ? h('p', {}, p.text) : null,
@@ -293,6 +295,28 @@
   };
 
   /* ================= Scan log ================= */
+  /* Quiet mode chip: shown only while quiet mode is on, updated live by the performance.mode event. */
+  const REASON = { fullscreen: 'a full-screen app', high_cpu: 'the PC is busy', manual: 'you turned it on' };
+  A.quietState = A.quietState || null;
+  A.setQuiet = function (st) {
+    A.quietState = st;
+    document.querySelectorAll('[data-quietchip]').forEach((el) => fillQuiet(el));
+  };
+  function fillQuiet(el) {
+    const st = A.quietState;
+    el.hidden = !(st && st.quiet);
+    if (el.hidden) return;
+    const why = (st.reasons || []).map((r) => REASON[r]).filter(Boolean).join(', ');
+    el.replaceChildren(icon('pause', 14), h('span', {}, 'Quiet mode on' + (why ? ': ' + why : '')));
+    el.title = 'Background work such as scheduled scans waits until this ends. Threat checks stay on. Click to change.';
+  }
+  A.quietChip = function () {
+    const el = h('button', { type: 'button', class: 'chip info quietchip', 'data-quietchip': '', hidden: true, onclick: () => { location.hash = '#/tools/quiet'; } });
+    if (A.quietState) fillQuiet(el);
+    else A.api.get('/performance/status').then((s) => A.setQuiet({ quiet: !!s.quiet, reasons: s.reasons || [] })).catch(() => {});
+    return el;
+  };
+
   A.views['scan/log'] = function (root, args) {
     const id = decodeURIComponent(args[0] || '');
     const host = h('div', { class: 'stack' });

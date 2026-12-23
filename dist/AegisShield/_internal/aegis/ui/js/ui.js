@@ -101,7 +101,7 @@
     return h('span', { class: 'chip ' + m[0] }, m[1]);
   };
   C.statusChip = function (s) {
-    const map = { open: ['warn', 'Needs review'], quarantined: ['info', 'Quarantined'], ignored: ['neutral', 'Ignored'], restored: ['neutral', 'Restored'] };
+    const map = { open: ['warn', 'Needs review'], quarantined: ['info', 'Quarantined'], ignored: ['neutral', 'Ignored'], restored: ['neutral', 'Restored'], gone: ['neutral', 'File gone'] };
     const m = map[s] || ['neutral', F.cap(s)];
     return h('span', { class: 'chip ' + m[0] }, m[1]);
   };
@@ -316,6 +316,14 @@
     return o;
   };
 
+  /* Show a file in Windows Explorer; when it is gone, its folder (or the nearest folder that still exists). */
+  C.reveal = async function (path) {
+    try {
+      const r = await A.api.post('/files/reveal', { path });
+      if (!r.selected) C.toast({ level: 'info', title: r.exact ? 'Folder opened' : 'The file no longer exists', message: r.exact ? '' : 'Opened the nearest folder that still exists: ' + r.opened });
+    } catch (e) { C.errorToast(e); }
+  };
+
   /* Drawer for one finding. ctx.onChange called after an action. */
   C.openFinding = function (f, onChange) {
     const status = f.status || 'open';
@@ -325,7 +333,7 @@
     };
     const body = h('div', { class: 'stack' },
       h('dl', { class: 'kv' },
-        h('dt', {}, 'Path'), h('dd', { class: 'mono' }, f.path),
+        h('dt', {}, 'Path'), h('dd', {}, h('div', { class: 'mono' }, f.path), f.path ? h('button', { class: 'btn sm', type: 'button', style: 'margin-top:6px', onclick: () => C.reveal(f.path) }, icon('folder', 14), 'Open in Explorer') : null),
         h('dt', {}, 'SHA-256'), h('dd', {}, h('span', { class: 'hash' }, f.sha256 || '–'), ' ', f.sha256 ? h('button', { class: 'btn quiet sm icon', 'aria-label': 'Copy SHA-256', onclick: () => { navigator.clipboard && navigator.clipboard.writeText(f.sha256).then(() => C.toast({ title: 'Hash copied' })).catch(() => {}); } }, icon('copy', 14)) : null),
         h('dt', {}, 'Threat'), h('dd', {}, f.threat_name || '–', f.category ? h('span', { class: 'muted' }, ' · ' + f.category) : null),
         h('dt', {}, 'Detected'), h('dd', {}, F.date(f.timestamp)),

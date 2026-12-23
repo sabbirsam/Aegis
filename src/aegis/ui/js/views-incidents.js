@@ -126,13 +126,33 @@
     const id = args[0] ? decodeURIComponent(args[0]) : null;
     if (id) return detail(root, id);
     V.page(root, 'Incidents', V.back.back, async () => V.rows(await A.api.get('/incidents')), (host, list, reload) => {
-      host.append(V.note(NOTE), h('div', { class: 'row' }, V.button('Clean up finished incidents', async () => { if (await A.cleanupHistory({ missing: false, incidents: true })) reload(); }, '', 'trash')), list.length ? V.card('Incidents', C.table([
-        { h: 'Program', render: (r) => h('div', {}, h('a', { class: 'link cell-main', href: '#/tools/incidents/' + encodeURIComponent(r.id) }, r.app), h('div', { class: 'cell-sub' }, (r.owner_software || {}).name || 'Unknown software')) },
-        { h: 'What it tried', cls: 'wrapcell', render: (r) => r.summary || (r.ai || r.explanation || {}).summary || '' },
-        { h: 'When', render: (r) => F.dshort(r.time) },
-        { h: 'State', render: chip }
-      ], list, { caption: 'Incidents', onRow: (r) => { location.hash = '#/tools/incidents/' + encodeURIComponent(r.id); } }))
-        : h('div', { class: 'card' }, C.empty('shieldCheck', 'No incidents', 'No program has done anything outside its normal behaviour.')));
+      const cleanBtn = h('div', { class: 'row' }, V.button('Clean up finished incidents', async () => { if (await A.cleanupHistory({ missing: false, incidents: true })) reload(); }, '', 'trash'));
+      if (!list.length) { host.append(V.note(NOTE), cleanBtn, h('div', { class: 'card' }, C.empty('shieldCheck', 'No incidents', 'No program has done anything outside its normal behaviour.'))); return; }
+      const q = h('input', { class: 'input', id: 'iq', type: 'search', placeholder: 'Program, path or what it tried' });
+      const stSel = h('select', { class: 'input', id: 'is' }, [['', 'Any state'], ['open', 'Needs a decision'], ['done', 'Handled']].map((o) => h('option', { value: o[0] }, o[1])));
+      const out = h('div');
+      const draw = () => {
+        const words = q.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+        const rows = list.filter((r) => {
+          if (stSel.value === 'open' && !isOpen(r)) return false;
+          if (stSel.value === 'done' && isOpen(r)) return false;
+          const hay = [r.app, r.path, r.summary, (r.owner_software || {}).name, (r.ai || r.explanation || {}).summary].join(' ').toLowerCase();
+          return words.every((w) => hay.includes(w));
+        });
+        out.replaceChildren();
+        out.append(rows.length ? C.table([
+          { h: 'Program', render: (r) => h('div', {}, h('a', { class: 'link cell-main', href: '#/tools/incidents/' + encodeURIComponent(r.id) }, r.app), h('div', { class: 'cell-sub' }, (r.owner_software || {}).name || 'Unknown software')) },
+          { h: 'What it tried', cls: 'wrapcell', render: (r) => r.summary || (r.ai || r.explanation || {}).summary || '' },
+          { h: 'When', render: (r) => F.dshort(r.time) },
+          { h: 'State', render: chip }
+        ], rows, { caption: 'Incidents', onRow: (r) => { location.hash = '#/tools/incidents/' + encodeURIComponent(r.id); } })
+          : C.empty('search', 'No matches', 'Clear the search or filter to see all ' + list.length + ' incidents.'));
+      };
+      let tm; q.addEventListener('input', () => { clearTimeout(tm); tm = setTimeout(draw, 200); });
+      stSel.addEventListener('change', draw);
+      host.append(V.note(NOTE), cleanBtn, V.card('Incidents', [h('div', { class: 'filters' },
+        h('div', { class: 'field search' }, h('label', { for: 'iq' }, 'Search'), q), h('div', { class: 'field' }, h('label', { for: 'is' }, 'State'), stSel)), out]));
+      draw();
     });
   };
 

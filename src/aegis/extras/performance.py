@@ -62,8 +62,15 @@ def foreground_fullscreen() -> bool:
     u.GetClassNameW(hwnd, cls, 256)
     if cls.value in ("Progman", "WorkerW", "Shell_TrayWnd"):
         return False
-    if u.IsZoomed(hwnd) and u.GetWindowLongW(hwnd, -16) & 0x00C00000 == 0x00C00000:
-        return False  # an ordinary maximised window with a title bar (auto-hidden taskbar)
+    if u.IsZoomed(hwnd):
+        # maximised is not full screen: browsers, editors and this app draw their own title bar, so a style check
+        # alone mistook every maximised Chrome or VS Code window for a game or film
+        return False
+    pid = w.DWORD()
+    u.GetWindowThreadProcessId.argtypes = [w.HWND, ctypes.POINTER(w.DWORD)]
+    u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    if pid.value == os.getpid():
+        return False  # Aegis's own window
     rect, info = w.RECT(), MonitorInfo()
     info.cbSize = ctypes.sizeof(MonitorInfo)
     if not u.GetWindowRect(hwnd, ctypes.byref(rect)):

@@ -130,6 +130,26 @@ INSTALLER_MARKERS = (b"Nullsoft Install System", b"NullsoftInst", b"Inno Setup",
                      b"Setup Factory", b"Advanced Installer", b"WinRAR SFX")
 
 _B64_RE = re.compile(rb"[A-Za-z0-9+/]{120,}={0,2}")
+# Inline images and fonts in web bundles (data:image/svg+xml;base64,...) are pictures, not hidden code.
+_DATA_URI_MEDIA = re.compile(rb"data:(?:image|font|audio|video)/[\w.+-]+;base64,$|data:application/(?:x-)?font[\w.+-]*;base64,$",
+                             re.I)
+
+
+def _count_b64_blobs(text: bytes) -> int:
+    """Long base64 runs that could carry a payload.
+
+    Skipped: inline media data URIs, and runs without both upper and lower case letters (lookup tables such as
+    font metrics in minified bundles). Encoded commands and embedded binaries always mix the two cases.
+    """
+    n = 0
+    for m in _B64_RE.finditer(text):
+        blob = m.group()
+        if _DATA_URI_MEDIA.search(text[max(0, m.start() - 60):m.start()]):
+            continue
+        if not (re.search(rb"[a-z]", blob) and re.search(rb"[A-Z]", blob)):
+            continue
+        n += 1
+    return n
 _OBF_PATTERNS = [re.compile(p, re.I) for p in (
     rb"\[char\]\s*\d{2,3}", rb"chr[w$]?\s*\(\s*\d{2,3}\s*\)", rb"fromcharcode", rb"-join\s*\(",
     rb"'\s*\+\s*'", rb'"\s*\+\s*"', rb"\$env:\w+\[\d+\]", rb"-bxor", rb"\[convert\]::frombase64string",
@@ -409,7 +429,7 @@ def _script_features(data: bytes, feats: FeatureDict) -> None:
         except Exception:
             pass
     lower = text.lower()
-    feats["b64_blobs"] = float(min(20, len(_B64_RE.findall(text))))
+    feats["b64_blobs"] = float(min(20, _count_b64_blobs(text)))
     words = max(1, len(lower.split()))
     obf_hits = sum(len(p.findall(lower)) for p in _OBF_PATTERNS)
     feats["obfuscation_ratio"] = round(min(1.0, obf_hits * 8.0 / words), 4)
